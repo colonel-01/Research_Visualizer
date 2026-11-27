@@ -1,0 +1,121 @@
+"""
+database/mongodb.py — MongoDB Atlas client singleton using PyMongo.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from utils.logger import logger
+try:
+    from pymongo import MongoClient
+    from pymongo.database import Database
+    from pymongo.errors import ConnectionFailure, OperationFailure, ServerSelectionTimeoutError
+except ImportError:
+    MongoClient = None
+    Database = None
+    ConnectionFailure = Exception
+    OperationFailure = Exception
+    ServerSelectionTimeoutError = Exception
+
+from config import settings
+
+# ── Module-level singletons ───────────────────────────────────────────────────
+_client: Optional[MongoClient] = None
+_database: Optional[Database] = None
+
+
+def get_client() -> MongoClient:
+    """Return (and create if needed) the PyMongo client singleton."""
+    global _client
+    if _client is None:
+        try:
+            _client = MongoClient(
+                settings.mongodb_uri,
+                serverSelectionTimeoutMS=5000,
+                connectTimeoutMS=5000,
+                socketTimeoutMS=10000,
+                maxPoolSize=50,
+                minPoolSize=5,
+                retryWrites=True,
+                retryReads=True,
+            )
+            logger.info("MongoDB client created.")
+        except Exception as exc:
+            logger.error(f"Failed to create MongoDB client: {exc}")
+            raise
+    return _client
+
+
+def get_db() -> Database:
+    """Return the application database."""
+    global _database
+    if _database is None:
+        client = get_client()
+        _database = client[settings.mongodb_db_name]
+        _ensure_indexes(_database)
+    return _database
+
+
+def _ensure_indexes(db: Database) -> None:
+    """Create basic indexes needed by the application."""
+    try:
+        # Papers
+        db.papers.create_index([("doi", 1)], unique=True, sparse=True)
+        db.papers.create_index([("arxiv_id", 1)], unique=True, sparse=True)
+        db.papers.create_index([("title", "text"), ("abstract", "text")])
+        db.papers.create_index([("year", -1)])
+        db.papers.create_index([("topics", 1)])
+
+        # Users
+        db.users.create_index([("email", 1)], unique=True)
+        db.users.create_index([("username", 1)], unique=True)
+
+        # Authors
+        db.authors.create_index([("name", 1)])
+        db.authors.create_index([("orcid", 1)], sparse=True)
+
+        # Topics
+        db.topics.create_index([("name", 1)], unique=True)
+
+        # Reading history / recommendations / user interests / bookmarks
+        db.reading_history.create_index([("user_id", 1), ("paper_id", 1)])
+        db.reading_history.create_index([("user_id", 1), ("read_at", -1)])
+        db.recommendations.create_index([("user_id", 1)])
+        db.recommendation_feedback.create_index([("user_id", 1), ("paper_id", 1)])
+        db.bookmarks.create_index([("user_id", 1), ("paper_id", 1)], unique=True)
+        db.bookmarks.create_index([("user_id", 1), ("created_at", -1)])
+        db.user_interests.create_index([("user_id", 1), ("topic", 1)], unique=True)
+        db.user_interests.create_index([("user_id", 1), ("score", -1)])
+
+        logger.info("MongoDB indexes ensured for all 9 collections.")
+    except Exception as exc:
+        logger.warning(f"Could not ensure MongoDB indexes: {exc}")
+
+
+def ping_mongodb() -> bool:
+    """Return True if MongoDB is reachable."""
+    try:
+        client = get_client()
+        client.admin.command("ping")
+        return True
+    except (ConnectionFailure, OperationFailure, ServerSelectionTimeoutError) as exc:
+        logger.warning(f"MongoDB ping failed: {exc}")
+        return False
+    except Exception as exc:
+        logger.warning(f"MongoDB ping unexpected error: {exc}")
+        return False
+
+
+def close_mongodb() -> None:
+    """Close the MongoDB connection gracefully."""
+    global _client, _database
+    if _client is not None:
+        try:
+            _client.close()
+            logger.info("MongoDB connection closed.")
+        except Exception as exc:
+            logger.warning(f"Error closing MongoDB connection: {exc}")
+        finally:
+            _client = None
+            _database = None

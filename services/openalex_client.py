@@ -1,0 +1,154 @@
+"""OpenAlex works search and metadata client."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List
+from urllib.parse import urlparse
+
+from config import settings
+from services.provider_http import ProviderAPIError, get_provider_response
+
+OPENALEX_WORKS_URL = "https://api.openalex.org/works"
+_WORK_ID_PATTERN = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)$", re.IGNORECASE)
+
+
+def _doi_value(value: str | None) -> str | None:
+    if not value:
+        return None
+    doi = value.strip()
+    doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.IGNORECASE)
+    return doi.lower() or None
+
+
+def _abstract_from_index(index: Any) -> str | None:
+    if not isinstance(index, dict):
+        return None
+    positioned_words = []
+    for word, positions in index.items():
+        if isinstance(positions, list):
+            positioned_words.extend(
+                (position, word) for position in positions if isinstance(position, int)
+            )
+    if not positioned_words:
+        return None
+    positioned_words.sort()
+    return " ".join(word for _, word in positioned_words)[:10000] or None
+
+
+def _arxiv_id_from_work(work: Dict[str, Any]) -> str | None:
+    locations = [
+        work.get("primary_location") or {},
+        work.get("best_oa_location") or {},
+        *(work.get("locations") or []),
+    ]
+    for location in locations:
+        for field in ("landing_page_url", "pdf_url"):
+            candidate = location.get(field)
+            if not candidate:
+                continue
+            parsed = urlparse(candidate)
+            if parsed.hostname and parsed.hostname.lower().endswith("arxiv.org"):
+                match = re.search(r"/(?:abs|pdf)/([a-z-]+(?:\.[A-Z]{2})?/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?", parsed.path, re.IGNORECASE)
+                if match:
+                    return match.group(1)
+    return None
+
+
+def normalize_work(work: Dict[str, Any]) -> Dict[str, Any]:
+    """Convert an OpenAlex work record into ResearchGraph-compatible metadata."""
+    open_access = work.get("open_access") or {}
+    primary_location = work.get("primary_location") or {}
+    best_location = work.get("best_oa_location") or {}
+    location = best_location or primary_location
+    source = (primary_location.get("source") or {}) if isinstance(primary_location, dict) else {}
+    if not source:
+        source = (location.get("source") or {}) if isinstance(location, dict) else {}
+
+    authors: List[Dict[str, Any]] = []
+    for authorship in work.get("authorships") or []:
+        author = authorship.get("author") or {}
+        name = author.get("display_name")
+        if not name:
+            continue
+        affiliations = [
+            institution.get("display_name")
+            for institution in authorship.get("institutions") or []
+            if institution.get("display_name")
+        ]
+        authors.append({"name": name, "affiliations": affiliations})
+
+    topics = [
+        topic.get("display_name")
+        for topic in work.get("topics") or []
+        if topic.get("display_name")
+    ]
+    primary_topic = work.get("primary_topic") or {}
+    if not topics and primary_topic.get("display_name"):
+        topics.append(primary_topic["display_name"])
+
+    pdf_url = location.get("pdf_url") if isinstance(location, dict) else None
+    is_open_access = bool(open_access.get("is_oa"))
+    if not pdf_url and isinstance(primary_location, dict):
+        pdf_url = primary_location.get("pdf_url")
+
+    return {
+        "provider_id": work.get("id"),
+        "title": (work.get("title") or "").strip(),
+        "abstract": _abstract_from_index(work.get("abstract_inverted_index")),
+        "authors": authors,
+        "doi": _doi_value(work.get("doi")),
+        "arxiv_id": _arxiv_id_from_work(work),
+        "topics": topics,
+        "year": work.get("publication_year"),
+        "venue": source.get("display_name"),
+        "citation_count": work.get("cited_by_count") or 0,
+        "references": [],
+        "url": (location.get("landing_page_url") if isinstance(location, dict) else None)
+        or work.get("id"),
+        "pdf_url": pdf_url if is_open_access else None,
+        "is_open_access": is_open_access,
+    }
+
+
+def search_works(topic: str, page: int = 1, per_page: int = 25) -> Dict[str, Any]:
+    if not topic.strip():
+        raise ValueError("topic cannot be empty")
+    params: Dict[str, Any] = {"search": topic.strip(), "page": page, "per-page": per_page}
+    if settings.openalex_api_key:
+        params["api_key"] = settings.openalex_api_key
+    response = get_provider_response("OpenAlex", OPENALEX_WORKS_URL, params=params)
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ProviderAPIError("OpenAlex", "OpenAlex returned invalid JSON") from exc
+    if not isinstance(payload, dict):
+        raise ProviderAPIError("OpenAlex", "OpenAlex returned an unexpected response")
+    results = payload.get("results")
+    if not isinstance(results, list):
+        raise ProviderAPIError("OpenAlex", "OpenAlex response did not contain a results list")
+    return {
+        "count": payload.get("meta", {}).get("count", 0),
+        "page": page,
+        "per_page": per_page,
+        "results": [normalize_work(work) for work in results],
+    }
+
+
+def get_work(work_id: str) -> Dict[str, Any]:
+    match = _WORK_ID_PATTERN.fullmatch(work_id.strip())
+    if not match:
+        raise ValueError("work_id must be an OpenAlex work ID such as W2741809807")
+    params = {"api_key": settings.openalex_api_key} if settings.openalex_api_key else None
+    response = get_provider_response(
+        "OpenAlex",
+        f"{OPENALEX_WORKS_URL}/{match.group(1).upper()}",
+        params=params,
+    )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ProviderAPIError("OpenAlex", "OpenAlex returned invalid JSON") from exc
+    if not isinstance(payload, dict):
+        raise ProviderAPIError("OpenAlex", "OpenAlex returned an unexpected work record")
+    return normalize_work(payload)

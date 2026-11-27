@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ResearchGraph — Research Paper Visualizer & Discovery</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Vis.js Network for Interactive Knowledge Graphs -->
+  <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50: '#eef2ff', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca' },
+            nodePaper: '#3b82f6',
+            nodeAuthor: '#10b981',
+            nodeTopic: '#8b5cf6',
+            nodeInst: '#f59e0b',
+            nodeDataset: '#ef4444',
+            nodeMethod: '#06b6d4',
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    #network-canvas {
+      width: 100%;
+      height: 600px;
+      background: radial-gradient(circle at center, #1e293b 0%, #0f172a 100%);
+    }
+    .custom-scroll::-webkit-scrollbar { width: 6px; }
+    .custom-scroll::-webkit-scrollbar-track { background: #1e293b; }
+    .custom-scroll::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans">
+
+  <!-- Header -->
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-50 px-6 py-4">
+    <div class="max-w-7xl mx-auto flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center font-bold text-xl shadow-lg shadow-indigo-500/30">
+          RG
+        </div>
+        <div>
+          <h1 class="text-xl font-bold bg-gradient-to-r from-indigo-400 via-purple-300 to-pink-400 bg-clip-text text-transparent">
+            ResearchGraph
+          </h1>
+          <p class="text-xs text-slate-400">Tri-Database Academic Intelligence • MongoDB Atlas + Qdrant + Neo4j</p>
+        </div>
+      </div>
+
+      <!-- Live DB Health Badges -->
+      <div class="flex items-center gap-2 text-xs">
+        <div id="badge-mongo" class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 flex items-center gap-1.5 text-slate-300">
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> MongoDB
+        </div>
+        <div id="badge-qdrant" class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 flex items-center gap-1.5 text-slate-300">
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Qdrant
+        </div>
+        <div id="badge-neo4j" class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 flex items-center gap-1.5 text-slate-300">
+          <span class="w-2 h-2 rounded-full bg-amber-400"></span> Neo4j
+        </div>
+        <a href="/docs" target="_blank" class="ml-2 text-indigo-400 hover:text-indigo-300 underline font-medium">API Docs &rarr;</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Navigation Tabs -->
+  <nav class="border-b border-slate-800 bg-slate-900 px-6">
+    <div class="max-w-7xl mx-auto flex gap-6 text-sm font-medium">
+      <button onclick="switchTab('graph')" id="tab-graph" class="py-3 border-b-2 border-indigo-500 text-indigo-400 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+        Knowledge Graph
+      </button>
+      <button onclick="switchTab('search')" id="tab-search" class="py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+        Semantic & Hybrid Search
+      </button>
+      <button onclick="switchTab('ingest')" id="tab-ingest" class="py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+        Ingest Paper
+      </button>
+      <button onclick="switchTab('rag')" id="tab-rag" class="py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/></svg>
+        AI Research Assistant (RAG)
+      </button>
+      <button onclick="switchTab('recommendations')" id="tab-recommendations" class="py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
+        Recommendations & Feed
+      </button>
+      <button onclick="switchTab('sync')" id="tab-sync" class="py-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        Sync & Architecture
+      </button>
+    </div>
+  </nav>
+
+  <!-- Main Content Container -->
+  <main class="max-w-7xl mx-auto p-6 flex-1 w-full">
+
+    <!-- 1. KNOWLEDGE GRAPH VIEW -->
+    <section id="view-graph" class="space-y-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex flex-wrap items-center gap-3">
+          <input type="text" id="graph-target-id" placeholder="Enter Paper ID, Author ID, or Topic" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm w-72 focus:outline-none focus:border-indigo-500">
+          <select id="graph-query-type" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
+            <option value="citations">Citation Network (Paper)</option>
+            <option value="traversal">Multi-hop Graph Traversal (Paper)</option>
+            <option value="collaborations">Author Collaborations (Author)</option>
+            <option value="clusters">Topic Clusters (Topic)</option>
+          </select>
+          <div class="flex items-center gap-2 text-xs text-slate-400">
+            <span>Hops:</span>
+            <select id="graph-depth" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+            </select>
+          </div>
+          <button onclick="loadGraphData()" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg text-sm transition">
+            Explore Graph
+          </button>
+        </div>
+
+        <!-- Legend -->
+        <div class="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+          <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-blue-500"></span> Paper</span>
+          <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-emerald-500"></span> Author</span>
+          <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-purple-500"></span> Topic</span>
+          <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-cyan-500"></span> Methodology</span>
+          <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-rose-500"></span> Dataset</span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-4 gap-4">
+        <!-- Canvas -->
+        <div class="lg:col-span-3 rounded-xl overflow-hidden border border-slate-800 shadow-2xl relative">
+          <div id="network-canvas"></div>
+          <div id="graph-loader" class="absolute inset-0 bg-slate-950/70 flex items-center justify-center text-slate-300 font-medium hidden">
+            Traversing Neo4j Graph...
+          </div>
+        </div>
+
+        <!-- Node Inspector Sidebar -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col custom-scroll overflow-y-auto max-h-[600px]">
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-800 pb-2 mb-3">
+            Node Inspector
+          </h2>
+          <div id="node-inspector" class="text-xs text-slate-300 space-y-3">
+            <p class="text-slate-500 italic">Click any node on the graph to inspect its properties, citations, and relationships.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. SEARCH & DISCOVERY VIEW -->
+    <section id="view-search" class="space-y-4 hidden">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div class="flex gap-3">
+          <input type="text" id="search-query" placeholder="Ask or search research concepts (e.g. 'transformer architecture self attention', 'residual learning for vision')..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-indigo-500">
+          <select id="search-mode" class="bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-sm">
+            <option value="semantic">Semantic (Qdrant Vector)</option>
+            <option value="hybrid">Hybrid (70% Vector + 30% Text)</option>
+            <option value="text">MongoDB Full-Text ($text)</option>
+          </select>
+          <button onclick="executeSearch()" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-6 py-3 rounded-lg text-sm transition">
+            Search
+          </button>
+        </div>
+      </div>
+
+      <!-- Search Results -->
+      <div id="search-results" class="space-y-3">
+        <p class="text-xs text-slate-500 italic">Enter a query above to search papers across Qdrant and MongoDB.</p>
+      </div>
+    </section>
+
+    <!-- 3. INGEST PAPER VIEW -->
+    <section id="view-ingest" class="space-y-4 hidden">
+      <div class="max-w-3xl mx-auto bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold">Ingest Research Paper</h2>
+          <p class="text-xs text-slate-400">Triggers the 5-step pipeline: MongoDB Metadata &rarr; Qdrant Embeddings &rarr; Neo4j Node &rarr; Neo4j Edges &rarr; Sync Status</p>
+        </div>
+
+        <form id="ingest-form" onsubmit="handleIngest(event)" class="space-y-4 text-sm">
+          <div>
+            <label class="block text-xs font-semibold text-slate-300 mb-1">Title *</label>
+            <input type="text" id="p-title" required class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="e.g. Attention Is All You Need">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-300 mb-1">Abstract *</label>
+            <textarea id="p-abstract" rows="4" required class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="Paste full paper abstract here..."></textarea>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">Year</label>
+              <input type="number" id="p-year" value="2023" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">Venue</label>
+              <input type="text" id="p-venue" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="e.g. NeurIPS, ICML, CVPR">
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">DOI</label>
+              <input type="text" id="p-doi" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="e.g. 10.1145/3292500">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">arXiv ID</label>
+              <input type="text" id="p-arxiv" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="e.g. 1706.03762">
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">Topics (comma-separated)</label>
+              <input type="text" id="p-topics" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="Deep Learning, NLP, Transformers">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-300 mb-1">Methodology</label>
+              <input type="text" id="p-method" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="e.g. Multi-Head Self-Attention">
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-300 mb-1">Datasets (comma-separated)</label>
+            <input type="text" id="p-datasets" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm" placeholder="e.g. ImageNet, WMT 2014">
+          </div>
+
+          <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 font-semibold text-white py-3 rounded-lg transition">
+            Ingest to Tri-Database Pipeline
+          </button>
+        </form>
+
+        <div id="ingest-response" class="hidden p-4 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono"></div>
+      </div>
+    </section>
+
+    <!-- 4. RAG & LLM ASSISTANT VIEW -->
+    <section id="view-rag" class="space-y-4 hidden">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold">RAG Research Assistant</h2>
+          <p class="text-xs text-slate-400">Ask questions over the research corpus. Retrieves context vectors from Qdrant, verifies records in MongoDB, and synthesizes answers with Groq Llama 3.</p>
+        </div>
+
+        <div class="flex gap-3">
+          <input type="text" id="rag-question" placeholder="Ask a question (e.g. 'What are the main advantages of residual connections over standard deep feedforward networks?')..." class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-indigo-500">
+          <button onclick="askRAG()" class="bg-purple-600 hover:bg-purple-500 text-white font-medium px-6 py-3 rounded-lg text-sm transition">
+            Ask Assistant
+          </button>
+        </div>
+
+        <div id="rag-result" class="hidden space-y-3">
+          <div class="p-4 rounded-xl bg-slate-950 border border-slate-800">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-purple-400 mb-2">Synthesized Answer</h3>
+            <div id="rag-answer" class="text-sm leading-relaxed text-slate-200 whitespace-pre-wrap"></div>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-950 border border-slate-800">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Retrieved Sources (Qdrant &rarr; MongoDB)</h3>
+            <div id="rag-sources" class="space-y-2 text-xs"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. RECOMMENDATIONS & BOOKMARKS VIEW -->
+    <section id="view-recommendations" class="space-y-4 hidden">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold">Personalized Discovery & Bookmarks</h2>
+            <p class="text-xs text-slate-400">Blends Qdrant semantic profile vectors with Neo4j citation graph signals.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <input type="text" id="rec-user-id" placeholder="Enter User ID" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs w-52">
+            <button onclick="loadRecommendations()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-2 rounded-lg text-xs font-medium">Get Recommendations</button>
+          </div>
+        </div>
+
+        <div id="recommendations-container" class="space-y-3">
+          <p class="text-xs text-slate-500 italic">Enter a user ID above or explore trending papers below.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. SYNC & ARCHITECTURE MONITOR VIEW -->
+    <section id="view-sync" class="space-y-4 hidden">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-400">Total Ingested Papers</span>
+            <span class="text-xs font-mono text-indigo-400">MongoDB</span>
+          </div>
+          <div id="stat-total" class="text-3xl font-extrabold text-white">--</div>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-400">Qdrant Vector Sync</span>
+            <span class="text-xs font-mono text-emerald-400">768-dim</span>
+          </div>
+          <div id="stat-qdrant" class="text-3xl font-extrabold text-emerald-400">--</div>
+          <p id="stat-qdrant-sub" class="text-xs text-slate-500 mt-1">Pending: --</p>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-semibold text-slate-400">Neo4j Graph Sync</span>
+            <span class="text-xs font-mono text-purple-400">Knowledge Graph</span>
+          </div>
+          <div id="stat-neo4j" class="text-3xl font-extrabold text-purple-400">--</div>
+          <p id="stat-neo4j-sub" class="text-xs text-slate-500 mt-1">Pending: --</p>
+        </div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="text-sm font-bold">Trigger Background Synchronization</h3>
+            <p class="text-xs text-slate-400">Scans MongoDB for papers whose Qdrant or Neo4j sync previously failed and re-processes them idempotently.</p>
+          </div>
+          <button onclick="triggerBatchSync()" class="bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-4 py-2 rounded-lg text-xs transition">
+            Sync Pending Papers
+          </button>
+        </div>
+        <div id="sync-action-result" class="hidden p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono"></div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- JavaScript Application Logic -->
+  <script>
+    let network = null;
+
+    function switchTab(tab) {
+      const tabs = ['graph', 'search', 'ingest', 'rag', 'recommendations', 'sync'];
+      tabs.forEach(t => {
+        document.getElementById(`view-${t}`).classList.add('hidden');
+        const btn = document.getElementById(`tab-${t}`);
+        btn.classList.remove('border-indigo-500', 'text-indigo-400');
+        btn.classList.add('border-transparent', 'text-slate-400');
+      });
+      document.getElementById(`view-${tab}`).classList.remove('hidden');
+      const activeBtn = document.getElementById(`tab-${tab}`);
+      activeBtn.classList.add('border-indigo-500', 'text-indigo-400');
+      activeBtn.classList.remove('border-transparent', 'text-slate-400');
+
+      if (tab === 'sync') loadSyncStats();
+      if (tab === 'graph' && !network) initDefaultGraph();
+    }
+
+    // Health Polling
+    async function checkHealth() {
+      try {
+        const res = await fetch('/health');
+        const data = await res.json();
+        updateBadge('badge-mongo', data.databases?.mongodb === 'up');
+        updateBadge('badge-qdrant', data.databases?.qdrant === 'up');
+        updateBadge('badge-neo4j', data.databases?.neo4j === 'up');
+      } catch (e) {
+        updateBadge('badge-mongo', false);
+        updateBadge('badge-qdrant', false);
+        updateBadge('badge-neo4j', false);
+      }
+    }
+
+    function updateBadge(id, isUp) {
+      const el = document.getElementById(id);
+      const dot = el.querySelector('span');
+      if (isUp) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-rose-500 shadow-sm shadow-rose-500/50';
+      }
+    }
+
+    // Vis.js Graph Rendering
+    function renderGraph(nodesArray, edgesArray) {
+      const container = document.getElementById('network-canvas');
+      const colorMap = {
+        Paper: '#3b82f6',
+        Author: '#10b981',
+        Topic: '#8b5cf6',
+        Institution: '#f59e0b',
+        Dataset: '#ef4444',
+        Methodology: '#06b6d4',
+      };
+
+      const nodes = new vis.DataSet(nodesArray.map(n => {
+        const labelType = n.label || 'Paper';
+        return {
+          id: n.id,
+          label: n.title || n.name || n.id,
+          title: `${labelType}: ${n.title || n.name || n.id}`,
+          color: {
+            background: colorMap[labelType] || '#6366f1',
+            border: '#1e293b',
+            highlight: { background: '#f43f5e', border: '#fff' }
+          },
+          font: { color: '#f8fafc', size: 12 },
+          shape: labelType === 'Paper' ? 'box' : 'dot',
+          size: labelType === 'Paper' ? undefined : 16,
+          raw: n
+        };
+      }));
+
+      const edges = new vis.DataSet(edgesArray.map((e, idx) => ({
+        id: idx,
+        from: e.source,
+        to: e.target,
+        label: e.type,
+        font: { color: '#64748b', size: 9, align: 'middle' },
+        arrows: 'to',
+        color: { color: '#475569', highlight: '#a855f7' },
+        smooth: { type: 'continuous' }
+      })));
+
+      const data = { nodes, edges };
+      const options = {
+        physics: {
+          stabilization: false,
+          barnesHut: { gravitationalConstant: -3000, springLength: 95 }
+        },
+        interaction: { hover: true, tooltipDelay: 100 }
+      };
+
+      network = new vis.Network(container, data, options);
+
+      network.on('click', function(params) {
+        if (params.nodes.length > 0) {
+          const clickedId = params.nodes[0];
+          const nodeData = nodes.get(clickedId);
+          displayNodeDetails(nodeData);
+        }
+      });
+    }
+
+    function displayNodeDetails(node) {
+      const container = document.getElementById('node-inspector');
+      if (!node) return;
+      const raw = node.raw || {};
+      let html = `<div class="p-3 bg-slate-950 rounded-lg border border-slate-800 space-y-2">`;
+      html += `<div class="font-bold text-sm text-indigo-400">${node.label}</div>`;
+      html += `<div><span class="text-slate-500">ID:</span> <span class="font-mono text-[10px] text-slate-300">${node.id}</span></div>`;
+      if (raw.year) html += `<div><span class="text-slate-500">Year:</span> ${raw.year}</div>`;
+      if (raw.citation_count !== undefined) html += `<div><span class="text-slate-500">Citations:</span> ${raw.citation_count}</div>`;
+      if (raw.properties) {
+        for (const [k, v] of Object.entries(raw.properties)) {
+          if (k !== 'title' && k !== 'name') html += `<div><span class="text-slate-500">${k}:</span> ${v}</div>`;
+        }
+      }
+      html += `<button onclick="exploreFromNode('${node.id}')" class="mt-2 w-full bg-indigo-600 hover:bg-indigo-500 text-white rounded py-1.5 text-[11px] font-semibold transition">Center Graph On This Node</button>`;
+      html += `</div>`;
+      container.innerHTML = html;
+    }
+
+    function exploreFromNode(nodeId) {
+      document.getElementById('graph-target-id').value = nodeId;
+      loadGraphData();
+    }
+
+    async function loadGraphData() {
+      const id = document.getElementById('graph-target-id').value.trim();
+      const type = document.getElementById('graph-query-type').value;
+      const depth = document.getElementById('graph-depth').value;
+      const loader = document.getElementById('graph-loader');
+      loader.classList.remove('hidden');
+
+      try {
+        let endpoint = '';
+        if (type === 'citations') endpoint = `/graph/citations/${id}?depth=${depth}`;
+        else if (type === 'traversal') endpoint = `/graph/traversal/${id}?max_hops=${depth}`;
+        else if (type === 'collaborations') endpoint = `/graph/collaborations/${id}`;
+        else if (type === 'clusters') endpoint = `/graph/clusters?topic=${encodeURIComponent(id)}`;
+
+        const res = await fetch(endpoint);
+        const data = await res.json();
+        if (data.nodes && data.edges) {
+          renderGraph(data.nodes, data.edges);
+        } else if (data.clusters) {
+          // Render topic cluster graph
+          const nodes = [{ id: id, label: 'Topic', name: id }];
+          const edges = [];
+          for (const [cluster, pids] of Object.entries(data.clusters)) {
+            nodes.push({ id: cluster, label: 'Methodology', name: cluster });
+            edges.push({ source: cluster, target: id, type: 'CLUSTERS' });
+            pids.forEach(pid => {
+              nodes.push({ id: pid, label: 'Paper', title: pid });
+              edges.push({ source: pid, target: cluster, type: 'USES_METHOD' });
+            });
+          }
+          renderGraph(nodes, edges);
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        loader.classList.add('hidden');
+      }
+    }
+
+    function initDefaultGraph() {
+      // Seed a starter visualization
+      fetch('/papers/?limit=5')
+        .then(r => r.json())
+        .then(papers => {
+          if (papers && papers.length > 0) {
+            document.getElementById('graph-target-id').value = papers[0].id;
+            loadGraphData();
+          }
+        });
+    }
+
+    // Search
+    async function executeSearch() {
+      const q = document.getElementById('search-query').value.trim();
+      const mode = document.getElementById('search-mode').value;
+      const container = document.getElementById('search-results');
+      if (!q) return;
+
+      container.innerHTML = '<p class="text-xs text-slate-400">Searching...</p>';
+
+      try {
+        const res = await fetch(`/search/${mode}?q=${encodeURIComponent(q)}&limit=10`);
+        const papers = await res.json();
+        if (!papers || papers.length === 0) {
+          container.innerHTML = '<p class="text-xs text-slate-400">No matching papers found.</p>';
+          return;
+        }
+
+        container.innerHTML = papers.map(p => `
+          <div class="p-4 bg-slate-900 border border-slate-800 rounded-xl space-y-2 hover:border-slate-700 transition">
+            <div class="flex items-start justify-between gap-4">
+              <h3 class="text-sm font-bold text-indigo-400">${p.title}</h3>
+              <div class="flex items-center gap-2">
+                ${p.score !== undefined ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-indigo-950 text-indigo-300 border border-indigo-800">Score: ${p.score.toFixed(3)}</span>` : ''}
+                <span class="text-xs text-slate-400">${p.year || ''}</span>
+              </div>
+            </div>
+            <p class="text-xs text-slate-300 line-clamp-2 leading-relaxed">${p.abstract || 'No abstract available.'}</p>
+            <div class="flex items-center justify-between text-xs pt-2 border-t border-slate-800/60">
+              <span class="text-slate-500 font-mono">ID: ${p.id}</span>
+              <button onclick="document.getElementById('graph-target-id').value = '${p.id}'; switchTab('graph'); loadGraphData();" class="text-indigo-400 hover:text-indigo-300 text-xs font-medium">Explore Citations &rarr;</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        container.innerHTML = `<p class="text-xs text-rose-400">Search failed: ${e.message}</p>`;
+      }
+    }
+
+    // Paper Ingestion
+    async function handleIngest(e) {
+      e.preventDefault();
+      const respBox = document.getElementById('ingest-response');
+      respBox.classList.remove('hidden');
+      respBox.innerHTML = 'Executing 5-step ingestion pipeline...';
+
+      const payload = {
+        title: document.getElementById('p-title').value,
+        abstract: document.getElementById('p-abstract').value,
+        year: parseInt(document.getElementById('p-year').value) || null,
+        venue: document.getElementById('p-venue').value || null,
+        doi: document.getElementById('p-doi').value || null,
+        arxiv_id: document.getElementById('p-arxiv').value || null,
+        topics: document.getElementById('p-topics').value.split(',').map(s => s.trim()).filter(Boolean),
+        methodology: document.getElementById('p-method').value || null,
+        datasets: document.getElementById('p-datasets').value.split(',').map(s => s.trim()).filter(Boolean),
+      };
+
+      try {
+        const res = await fetch('/papers/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        respBox.innerHTML = `✓ Paper Ingested Successfully!\nID: ${data.id}\nMongoDB: Saved\nQdrant Vector Synced: ${data.sync_status?.qdrant_synced}\nNeo4j Node/Edges Synced: ${data.sync_status?.neo4j_synced}`;
+      } catch (err) {
+        respBox.innerHTML = `✗ Ingestion Error: ${err.message}`;
+      }
+    }
+
+    // RAG Assistant
+    async function askRAG() {
+      const q = document.getElementById('rag-question').value.trim();
+      const box = document.getElementById('rag-result');
+      const ansEl = document.getElementById('rag-answer');
+      const srcEl = document.getElementById('rag-sources');
+      if (!q) return;
+
+      box.classList.remove('hidden');
+      ansEl.textContent = 'Retrieving context from Qdrant and generating answer with Groq LLM...';
+      srcEl.innerHTML = '';
+
+      try {
+        const res = await fetch('/rag/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: q })
+        });
+        const data = await res.json();
+        ansEl.textContent = data.answer || 'No answer generated.';
+        if (data.sources && data.sources.length > 0) {
+          srcEl.innerHTML = data.sources.map(s => `
+            <div class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between">
+              <div>
+                <span class="font-medium text-slate-200">${s.title}</span>
+                <span class="text-slate-500 ml-2">(${s.year || 'N/A'})</span>
+              </div>
+              <span class="font-mono text-indigo-400">Score: ${s.score ? s.score.toFixed(3) : 'N/A'}</span>
+            </div>
+          `).join('');
+        } else {
+          srcEl.innerHTML = '<span class="text-slate-500 italic">No source papers cited.</span>';
+        }
+      } catch (e) {
+        ansEl.textContent = `Error: ${e.message}`;
+      }
+    }
+
+    // Sync Stats
+    async function loadSyncStats() {
+      try {
+        const res = await fetch('/papers/sync/stats');
+        const data = await res.json();
+        document.getElementById('stat-total').textContent = data.total_papers ?? 0;
+        document.getElementById('stat-qdrant').textContent = data.qdrant_synced ?? 0;
+        document.getElementById('stat-qdrant-sub').textContent = `Pending: ${data.qdrant_pending ?? 0}`;
+        document.getElementById('stat-neo4j').textContent = data.neo4j_synced ?? 0;
+        document.getElementById('stat-neo4j-sub').textContent = `Pending: ${data.neo4j_pending ?? 0}`;
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function triggerBatchSync() {
+      const box = document.getElementById('sync-action-result');
+      box.classList.remove('hidden');
+      box.textContent = 'Running background synchronization...';
+      try {
+        const res = await fetch('/papers/sync/batch', { method: 'POST' });
+        const data = await res.json();
+        box.textContent = `Sync Complete: Processed ${data.processed} | Qdrant fixed: ${data.qdrant_fixed} | Neo4j fixed: ${data.neo4j_fixed}`;
+        loadSyncStats();
+      } catch (e) {
+        box.textContent = `Sync failed: ${e.message}`;
+      }
+    }
+
+    // Init
+    checkHealth();
+    setInterval(checkHealth, 15000);
+  </script>
+</body>
+</html>
+
