@@ -32,6 +32,7 @@ class PaperCreate(BaseModel):
     authors: List[str] = Field(default_factory=list, description="List of author IDs")
     doi: Optional[str] = Field(default=None, max_length=200)
     arxiv_id: Optional[str] = Field(default=None, max_length=50)
+    openalex_id: Optional[str] = Field(default=None, max_length=100)
     topics: List[str] = Field(default_factory=list)
     year: Optional[int] = Field(default=None, ge=1000, le=2100)
     venue: Optional[str] = Field(default=None, max_length=500)
@@ -54,6 +55,7 @@ class Paper(BaseDocument):
     authors: List[str] = Field(default_factory=list)
     doi: Optional[str] = None
     arxiv_id: Optional[str] = None
+    openalex_id: Optional[str] = None
     topics: List[str] = Field(default_factory=list)
     year: Optional[int] = None
     venue: Optional[str] = None
@@ -73,6 +75,7 @@ class PaperUpdate(BaseModel):
     authors: Optional[List[str]] = None
     doi: Optional[str] = None
     arxiv_id: Optional[str] = None
+    openalex_id: Optional[str] = None
     topics: Optional[List[str]] = None
     year: Optional[int] = Field(default=None, ge=1000, le=2100)
     venue: Optional[str] = None
@@ -95,6 +98,7 @@ class PaperResponse(BaseModel):
     authors: List[str] = Field(default_factory=list)
     doi: Optional[str] = None
     arxiv_id: Optional[str] = None
+    openalex_id: Optional[str] = None
     topics: List[str] = Field(default_factory=list)
     year: Optional[int] = None
     venue: Optional[str] = None
@@ -117,6 +121,7 @@ class PaperResponse(BaseModel):
             authors=paper.authors,
             doi=paper.doi,
             arxiv_id=paper.arxiv_id,
+            openalex_id=paper.openalex_id,
             topics=paper.topics,
             year=paper.year,
             venue=paper.venue,

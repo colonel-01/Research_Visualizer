@@ -24,6 +24,7 @@ class AuthorCreate(BaseModel):
     h_index: Optional[int] = Field(default=None, ge=0)
     paper_count: int = Field(default=0, ge=0)
     orcid: Optional[str] = Field(default=None, max_length=50)
+    openalex_id: Optional[str] = Field(default=None, max_length=100)
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -35,6 +36,7 @@ class Author(BaseDocument):
     h_index: Optional[int] = None
     paper_count: int = 0
     orcid: Optional[str] = None
+    openalex_id: Optional[str] = None
 
 
 class AuthorUpdate(BaseModel):
@@ -44,6 +46,7 @@ class AuthorUpdate(BaseModel):
     h_index: Optional[int] = Field(default=None, ge=0)
     paper_count: Optional[int] = Field(default=None, ge=0)
     orcid: Optional[str] = None
+    openalex_id: Optional[str] = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -56,6 +59,7 @@ class AuthorResponse(BaseModel):
     h_index: Optional[int] = None
     paper_count: int = 0
     orcid: Optional[str] = None
+    openalex_id: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -69,6 +73,7 @@ class AuthorResponse(BaseModel):
             h_index=author.h_index,
             paper_count=author.paper_count,
             orcid=author.orcid,
+            openalex_id=author.openalex_id,
             created_at=author.created_at,
             updated_at=author.updated_at,
         )

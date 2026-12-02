@@ -1,164 +1,242 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams, Link } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { DataSet, Network } from 'vis-network/standalone'
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
-import { getCitationNetwork, getTraversal, getCollaborations, getClusters, getAuthorNetwork } from '../api/graph'
+import { getCitationNetwork, getNeighborhood, getTraversal } from '../api/graph'
 import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
 
-const colors = {
-  Paper: '#2563eb', Author: '#059669', Topic: '#7c3aed',
-  Institution: '#d97706', Dataset: '#e11d48', Methodology: '#0891b2',
-  Method: '#0891b2', Node: '#64748b',
+const NODE_TYPES = ['Paper', 'Author', 'Topic']
+const NODE_COLORS = {
+  Paper: '#2563eb',
+  Author: '#059669',
+  Topic: '#7c3aed',
+}
+const EDGE_COLORS = {
+  AUTHORED: '#059669',
+  HAS_TOPIC: '#7c3aed',
+  CITES: '#dc2626',
+  RELATED_TO: '#2563eb',
+}
+
+function nodeTooltip(node) {
+  const details = Object.entries(node.properties || {})
+    .filter(([, value]) => value !== null && value !== undefined && value !== '')
+    .slice(0, 8)
+    .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`)
+  return [node.label, node.name, ...details].join('\n')
 }
 
 export default function GraphExplorer() {
   const canvasRef = useRef(null)
   const networkRef = useRef(null)
   const [params] = useSearchParams()
-  const [initialTarget] = useState(() => params.get('paperId') || '')
-  const [target, setTarget] = useState(initialTarget)
-  const [mode, setMode] = useState(initialTarget ? 'citations' : 'traversal')
-  const [depth, setDepth] = useState(2)
+  const initialPaperId = params.get('paperId') || ''
+  const initialLoadStarted = useRef(false)
+  const [target, setTarget] = useState(initialPaperId)
+  const [mode, setMode] = useState('neighborhood')
+  const [depth, setDepth] = useState(1)
+  const [nodeTypes, setNodeTypes] = useState(NODE_TYPES)
   const [graph, setGraph] = useState({ nodes: [], edges: [] })
   const [selected, setSelected] = useState(null)
-  const [loading, setLoading] = useState(Boolean(initialTarget))
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+
+  const visibleGraph = useMemo(() => {
+    const rootId = target.trim()
+    const nodes = graph.nodes.filter(
+      (node) => nodeTypes.includes(node.label) || node.id === rootId,
+    )
+    const ids = new Set(nodes.map((node) => String(node.id)))
+    return {
+      nodes,
+      edges: graph.edges.filter(
+        (edge) => ids.has(String(edge.source)) && ids.has(String(edge.target)),
+      ),
+    }
+  }, [graph, nodeTypes, target])
 
   const loadGraph = useCallback(async (event) => {
     event?.preventDefault()
-    if (!target.trim()) return
-    setLoading(true); setError(''); setSelected(null)
-    try {
-      let data
-      if (mode === 'citations') data = await getCitationNetwork(target.trim(), depth)
-      else if (mode === 'traversal') data = await getTraversal(target.trim(), depth, 100)
-      else if (mode === 'collaborations') data = await getCollaborations(target.trim())
-      else if (mode === 'clusters') data = await getClusters(target.trim())
-      else data = await getAuthorNetwork(target.trim())
-      if (data.clusters) {
-        const nodes = [{ id: target, label: 'Topic', name: target, properties: { name: target } }]
-        const edges = []
-        Object.entries(data.clusters).forEach(([name, ids]) => {
-          nodes.push({ id: `method-${name}`, label: 'Methodology', name, properties: { name } })
-          edges.push({ source: `method-${name}`, target: target, type: 'BELONGS_TO' })
-          ids.forEach((id) => {
-            nodes.push({ id, label: 'Paper', title: id, properties: { paper_id: id } })
-            edges.push({ source: id, target: `method-${name}`, type: 'USES_METHOD' })
-          })
-        })
-        data = { nodes, edges }
-      }
-      setGraph({ nodes: data.nodes || [], edges: data.edges || [] })
-    } catch (err) { setError(err) }
-    finally { setLoading(false) }
-  }, [depth, mode, target])
-
-  useEffect(() => {
-    if (!initialTarget) return
-    let active = true
-    const initialLoad = async () => {
-      try {
-        const data = await getCitationNetwork(initialTarget, 2)
-        if (active) setGraph({ nodes: data.nodes || [], edges: data.edges || [] })
-      } catch (err) {
-        if (active) setError(err)
-      } finally {
-        if (active) setLoading(false)
-      }
+    if (!target.trim()) {
+      setError('Enter an existing MongoDB paper ID to explore its graph.')
+      return
     }
-    initialLoad()
-    return () => { active = false }
-  }, [initialTarget])
+
+    setLoading(true)
+    setError('')
+    setSelected(null)
+    try {
+      const data = mode === 'citations'
+        ? await getCitationNetwork(target.trim(), depth)
+        : await getTraversal(target.trim(), depth, 100, nodeTypes)
+      setGraph({ nodes: data.nodes || [], edges: data.edges || [] })
+      if (!(data.nodes || []).length) setError('No persisted Neo4j paper node was found for this ID.')
+    } catch (err) {
+      setGraph({ nodes: [], edges: [] })
+      setError(err)
+    } finally {
+      setLoading(false)
+    }
+  }, [depth, mode, nodeTypes, target])
 
   useEffect(() => {
-    if (!canvasRef.current || !graph.nodes.length) return
-    const nodes = new DataSet(graph.nodes.map((node) => {
-      const type = node.label || 'Paper'
-      const label = node.name || node.title || node.id
+    if (initialLoadStarted.current || !initialPaperId) return
+    initialLoadStarted.current = true
+    void loadGraph()
+  }, [initialPaperId, loadGraph])
+
+  const loadSelectedNeighborhood = useCallback(async () => {
+    if (!selected?.label || !selected?.id) return
+    setLoading(true)
+    setError('')
+    try {
+      const data = await getNeighborhood(selected.label, selected.id, 1, 100, nodeTypes)
+      setGraph({ nodes: data.nodes || [], edges: data.edges || [] })
+      if (!(data.nodes || []).length) setError('No persisted neighborhood was found for this node.')
+    } catch (err) {
+      setError(err)
+    } finally {
+      setLoading(false)
+    }
+  }, [nodeTypes, selected])
+
+  useEffect(() => {
+    if (!canvasRef.current || !visibleGraph.nodes.length) return undefined
+
+    const nodes = new DataSet(visibleGraph.nodes.map((node) => {
+      const color = NODE_COLORS[node.label] || '#64748b'
+      const displayName = node.name || node.title || node.id
       return {
         id: String(node.id),
-        label: String(label).length > 32 ? `${String(label).slice(0, 29)}...` : String(label),
-        title: node.name || node.title || node.id,
-        color: { background: colors[type] || colors.Node, border: colors[type] || colors.Node, highlight: { background: colors[type] || colors.Node, border: '#312e81' } },
-        shape: type === 'Author' ? 'dot' : type === 'Topic' ? 'diamond' : type === 'Institution' ? 'box' : 'ellipse',
+        label: displayName.length > 36 ? `${displayName.slice(0, 33)}...` : displayName,
+        title: nodeTooltip(node),
+        color: {
+          background: color,
+          border: color,
+          highlight: { background: color, border: '#111827' },
+        },
+        shape: node.label === 'Author' ? 'dot' : node.label === 'Topic' ? 'diamond' : 'box',
         data: node,
       }
     }))
-    const edges = new DataSet(graph.edges.map((edge, index) => ({
-      id: index,
+    const edges = new DataSet(visibleGraph.edges.map((edge, index) => ({
+      id: `${edge.source}:${edge.type}:${edge.target}:${index}`,
       from: String(edge.source),
       to: String(edge.target),
       label: edge.type || '',
+      title: `${edge.type || 'Relationship'}${edge.properties?.score != null ? ` (cosine ${Number(edge.properties.score).toFixed(3)})` : ''}`,
       arrows: 'to',
-      color: { color: '#94a3b8', highlight: '#6366f1' },
-      font: { size: 9, color: '#64748b', align: 'middle', strokeWidth: 3, strokeColor: '#ffffff' },
+      color: { color: EDGE_COLORS[edge.type] || '#94a3b8', highlight: '#111827' },
+      font: { size: 10, color: '#334155', align: 'middle', strokeWidth: 3, strokeColor: '#ffffff' },
     })))
+
     networkRef.current?.destroy()
     const network = new Network(canvasRef.current, { nodes, edges }, {
-      physics: { stabilization: { iterations: 100 }, barnesHut: { gravitationalConstant: -1800, springLength: 140 } },
+      physics: {
+        stabilization: { iterations: 80 },
+        barnesHut: { gravitationalConstant: -2200, springLength: 150 },
+      },
       interaction: { hover: true, navigationButtons: false, zoomView: true },
       nodes: { borderWidth: 2, font: { size: 12, color: '#0f172a' } },
-      edges: { width: 1.2, smooth: { type: 'continuous' } },
+      edges: { width: 1.5, smooth: { type: 'continuous' } },
     })
     networkRef.current = network
     network.on('selectNode', (event) => {
-      const id = event.nodes[0]
-      setSelected(nodes.get(id)?.data || { id })
+      setSelected(nodes.get(event.nodes[0])?.data || null)
     })
-    network.fit({ animation: { duration: 400 } })
-  }, [graph])
+    network.fit({ animation: { duration: 300 } })
+
+    return () => {
+      network.destroy()
+      if (networkRef.current === network) networkRef.current = null
+    }
+  }, [visibleGraph])
+
+  useEffect(() => () => networkRef.current?.destroy(), [])
+
+  const toggleNodeType = (type) => {
+    setNodeTypes((current) => current.includes(type)
+      ? current.filter((value) => value !== type)
+      : [...current, type])
+  }
 
   const zoom = (factor) => {
     if (!networkRef.current) return
-    const scale = networkRef.current.getScale()
-    networkRef.current.moveTo({ scale: scale * factor })
+    networkRef.current.moveTo({ scale: networkRef.current.getScale() * factor })
   }
 
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold">Knowledge graph</h1>
-        <p className="mt-1 text-sm text-slate-500">Explore actual Neo4j-backed citation and collaboration relationships.</p>
+        <p className="mt-1 text-sm text-slate-500">Explore persisted Neo4j papers, authors, topics, citations, and scored similarities.</p>
       </div>
       <form onSubmit={loadGraph} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row">
-        <input value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Paper ID, author ID, or topic name" className="h-10 flex-1 rounded-lg border border-slate-200 px-3 text-sm" />
-        <select value={mode} onChange={(e) => setMode(e.target.value)} className="h-10 rounded-lg border border-slate-200 px-3 text-sm">
+        <input value={target} onChange={(event) => setTarget(event.target.value)} placeholder="MongoDB paper ID" className="h-10 flex-1 rounded-lg border border-slate-200 px-3 text-sm" />
+        <select value={mode} onChange={(event) => setMode(event.target.value)} className="h-10 rounded-lg border border-slate-200 px-3 text-sm" aria-label="Graph view">
+          <option value="neighborhood">Paper neighborhood</option>
           <option value="citations">Citation network</option>
-          <option value="traversal">Multi-hop traversal</option>
-          <option value="collaborations">Author collaborations</option>
-          <option value="clusters">Topic clusters</option>
-          <option value="author-network">Author network</option>
         </select>
-        <select value={depth} onChange={(e) => setDepth(Number(e.target.value))} className="h-10 rounded-lg border border-slate-200 px-3 text-sm">
-          {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} hop(s)</option>)}
+        <select value={depth} onChange={(event) => setDepth(Number(event.target.value))} className="h-10 rounded-lg border border-slate-200 px-3 text-sm" aria-label="Graph depth">
+          {[1, 2, 3, 4].map((value) => <option key={value} value={value}>{value} hop(s)</option>)}
         </select>
         <button type="submit" className="h-10 rounded-lg bg-indigo-600 px-5 text-sm font-semibold text-white">Explore</button>
       </form>
-      {error ? <ErrorState error={error} /> : loading ? <LoadingState label="Traversing the knowledge graph..." /> : graph.nodes.length ? (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+
+      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-slate-200 bg-white px-4 py-3">
+        <span className="text-sm font-semibold text-slate-700">Show node types:</span>
+        {NODE_TYPES.map((type) => (
+          <label key={type} className="flex items-center gap-2 text-sm text-slate-600">
+            <input type="checkbox" checked={nodeTypes.includes(type)} onChange={() => toggleNodeType(type)} />
+            <span className="h-3 w-3 rounded-full" style={{ backgroundColor: NODE_COLORS[type] }} />
+            {type}
+          </label>
+        ))}
+      </div>
+
+      {loading ? <LoadingState label="Loading persisted graph data..." /> : error ? <ErrorState error={error} onRetry={loadGraph} /> : visibleGraph.nodes.length ? (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
           <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
-            <div ref={canvasRef} className="h-[520px] w-full" />
+            <div ref={canvasRef} className="h-[560px] w-full" />
             <div className="absolute left-3 top-3 flex rounded-lg border border-slate-200 bg-white p-1 shadow-sm">
               <button type="button" onClick={() => zoom(1.2)} className="p-2 text-slate-600" title="Zoom in"><ZoomIn size={16} /></button>
               <button type="button" onClick={() => zoom(0.8)} className="p-2 text-slate-600" title="Zoom out"><ZoomOut size={16} /></button>
-              <button type="button" onClick={() => networkRef.current?.fit({ animation: true })} className="p-2 text-slate-600" title="Fit"><Maximize2 size={16} /></button>
-              <button type="button" onClick={loadGraph} className="p-2 text-slate-600" title="Reset"><RotateCcw size={16} /></button>
+              <button type="button" onClick={() => networkRef.current?.fit({ animation: true })} className="p-2 text-slate-600" title="Fit graph"><Maximize2 size={16} /></button>
+              <button type="button" onClick={loadGraph} className="p-2 text-slate-600" title="Reload graph"><RotateCcw size={16} /></button>
             </div>
-            <div className="absolute bottom-3 left-3 flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-white/95 p-2">
-              {Object.entries(colors).filter(([key]) => key !== 'Node').map(([type, color]) => <span key={type} className="flex items-center gap-1 text-xs text-slate-600"><i className="h-2.5 w-2.5 rounded-full" style={{ background: color }} />{type}</span>)}
+            <div className="absolute bottom-3 left-3 flex flex-wrap gap-3 rounded-lg border border-slate-200 bg-white/95 p-2">
+              {Object.entries(EDGE_COLORS).map(([type, color]) => (
+                <span key={type} className="flex items-center gap-1 text-xs text-slate-600">
+                  <i className="h-2 w-5" style={{ backgroundColor: color }} />{type}
+                </span>
+              ))}
             </div>
           </div>
           <aside className="rounded-xl border border-slate-200 bg-white p-4">
-            <h2 className="border-b border-slate-100 pb-3 text-sm font-semibold">Node inspector</h2>
-            {selected ? <div className="mt-3 space-y-2 text-sm">
-              <p className="font-semibold text-slate-900">{selected.name || selected.title || selected.id}</p>
-              {selected.label && <p className="text-xs text-slate-500">Type: {selected.label}</p>}
-              {Object.entries(selected.properties || {}).slice(0, 8).map(([key, value]) => <p key={key} className="break-words text-xs text-slate-600"><span className="font-medium">{key}:</span> {String(value)}</p>)}
-              {(selected.label === 'Paper' || selected.properties?.paper_id) && <Link to={`/papers/${selected.properties?.paper_id || selected.id}`} className="mt-3 inline-block font-semibold text-indigo-700">Open paper</Link>}
-            </div> : <p className="mt-3 text-sm text-slate-500">Select a node to inspect it.</p>}
+            <h2 className="border-b border-slate-100 pb-3 text-sm font-semibold">Node details</h2>
+            {selected ? (
+              <div className="mt-3 space-y-2 text-sm">
+                <p className="font-semibold text-slate-900">{selected.name || selected.title || selected.id}</p>
+                <p className="text-xs text-slate-500">Type: {selected.label}</p>
+                {Object.entries(selected.properties || {}).filter(([, value]) => value != null && value !== '').slice(0, 10).map(([key, value]) => (
+                  <p key={key} className="break-words text-xs text-slate-600">
+                    <span className="font-medium">{key}:</span> {Array.isArray(value) ? value.join(', ') : String(value)}
+                  </p>
+                ))}
+                <button type="button" onClick={loadSelectedNeighborhood} className="mt-2 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white">
+                  Explore this node's neighborhood
+                </button>
+                {selected.label === 'Paper' && (
+                  <Link to={`/papers/${selected.properties?.paper_id || selected.id}`} className="block pt-1 text-xs font-semibold text-indigo-700">Open paper details</Link>
+                )}
+              </div>
+            ) : <p className="mt-3 text-sm text-slate-500">Select a graph node to inspect it and load its neighborhood.</p>}
+            <p className="mt-5 border-t border-slate-100 pt-3 text-xs text-slate-500">
+              Displaying {visibleGraph.nodes.length} persisted nodes and {visibleGraph.edges.length} persisted relationships.
+            </p>
           </aside>
         </div>
-      ) : <EmptyState title="No graph data" text="Enter an existing ID or topic and explore again." />}
+      ) : <EmptyState title="No graph data" text="No persisted graph nodes were returned. Confirm Neo4j is connected and that this paper has completed graph sync." />}
     </div>
   )
 }

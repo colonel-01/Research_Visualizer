@@ -7,13 +7,20 @@ from typing import Any, Dict, List, Optional
 
 from utils.logger import logger
 from pymongo.errors import DuplicateKeyError
-from database.repositories.author_repository import create_author, find_by_name
+from database.repositories.author_repository import (
+    create_author,
+    find_by_name,
+    find_by_openalex_id,
+    find_by_orcid,
+    update_author,
+)
 from database.repositories.paper_repository import (
     get_paper_by_arxiv_id,
     get_paper_by_doi,
+    get_paper_by_openalex_id,
     update_paper,
 )
-from models.author import AuthorCreate
+from models.author import AuthorCreate, AuthorUpdate
 from models.paper import Paper, PaperCreate, PaperUpdate
 from services.ingestion_service import ingest_paper
 from services.provider_http import ProviderAPIError
@@ -27,17 +34,46 @@ def _normalize_doi(value: Optional[str]) -> Optional[str]:
     return doi.lower() or None
 
 
+def _normalize_openalex_id(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    match = re.fullmatch(
+        r"(?:https?://openalex\.org/)?(W\d+)",
+        value.strip(),
+        flags=re.IGNORECASE,
+    )
+    return match.group(1).upper() if match else None
+
+
+def _normalize_orcid(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    normalized = re.sub(
+        r"^https?://orcid\.org/",
+        "",
+        value.strip(),
+        flags=re.IGNORECASE,
+    ).upper()
+    return normalized or None
+
+
 def _author_ids(authors: List[Dict[str, Any]]) -> List[str]:
     author_ids = []
     for author_data in authors:
         name = (author_data.get("name") or "").strip()
         if not name:
             continue
-        matching = find_by_name(re.escape(name), limit=20)
-        author = next(
-            (item for item in matching if item.name.casefold() == name.casefold()),
-            None,
-        )
+        openalex_id = _normalize_openalex_id(author_data.get("openalex_id"))
+        orcid = _normalize_orcid(author_data.get("orcid"))
+        author = find_by_openalex_id(openalex_id) if openalex_id else None
+        if author is None and orcid:
+            author = find_by_orcid(orcid)
+        if author is None:
+            matching = find_by_name(re.escape(name), limit=20)
+            author = next(
+                (item for item in matching if item.name.casefold() == name.casefold()),
+                None,
+            )
         if author is None:
             author = create_author(
                 AuthorCreate(
@@ -47,8 +83,18 @@ def _author_ids(authors: List[Dict[str, Any]]) -> List[str]:
                         for affiliation in author_data.get("affiliations", [])
                         if isinstance(affiliation, str) and affiliation.strip()
                     ],
+                    openalex_id=openalex_id,
+                    orcid=orcid,
                 )
             )
+        elif (openalex_id and not author.openalex_id) or (orcid and not author.orcid):
+            author = update_author(
+                str(author.id),
+                AuthorUpdate(
+                    openalex_id=author.openalex_id or openalex_id,
+                    orcid=author.orcid or orcid,
+                ),
+            ) or author
         author_ids.append(str(author.id))
     return list(dict.fromkeys(author_ids))
 
@@ -67,6 +113,7 @@ def _paper_create(metadata: Dict[str, Any], full_text: Optional[str]) -> PaperCr
         authors=_author_ids(metadata.get("authors") or []),
         doi=_normalize_doi(metadata.get("doi")),
         arxiv_id=metadata.get("arxiv_id"),
+        openalex_id=_normalize_openalex_id(metadata.get("openalex_id") or metadata.get("provider_id")),
         topics=list(dict.fromkeys(
             topic.strip()[:200]
             for topic in metadata.get("topics") or []
@@ -75,7 +122,11 @@ def _paper_create(metadata: Dict[str, Any], full_text: Optional[str]) -> PaperCr
         year=year,
         venue=(metadata.get("venue") or None),
         citation_count=max(0, int(metadata.get("citation_count") or 0)),
-        references=[],
+        references=list(dict.fromkeys(
+            reference.strip()
+            for reference in metadata.get("references") or []
+            if isinstance(reference, str) and reference.strip()
+        )),
         url=(metadata.get("url") or None),
         pdf_url=(metadata.get("pdf_url") or None),
     )
@@ -88,23 +139,35 @@ def _existing_paper(paper_data: PaperCreate) -> Optional[Paper]:
         if paper_data.arxiv_id
         else None
     )
-    if by_doi and by_arxiv and str(by_doi.id) != str(by_arxiv.id):
+    by_openalex = (
+        get_paper_by_openalex_id(paper_data.openalex_id)
+        if paper_data.openalex_id
+        else None
+    )
+    existing = [paper for paper in (by_doi, by_arxiv, by_openalex) if paper]
+    if len({str(paper.id) for paper in existing}) > 1:
         raise ProviderAPIError(
             "ResearchGraph",
-            "The DOI and arXiv ID resolve to different existing paper records",
+            "Provider identifiers resolve to different existing paper records",
             status_code=409,
         )
-    return by_doi or by_arxiv
+    return existing[0] if existing else None
 
 
 def _enrich_existing(existing: Paper, incoming: PaperCreate) -> Paper:
     updates: Dict[str, Any] = {}
-    for field in ("abstract", "full_text", "doi", "arxiv_id", "year", "venue", "url", "pdf_url"):
+    for field in (
+        "abstract", "full_text", "doi", "arxiv_id", "openalex_id",
+        "year", "venue", "url", "pdf_url",
+    ):
         if not getattr(existing, field) and getattr(incoming, field):
             updates[field] = getattr(incoming, field)
     for field in ("authors", "topics", "datasets", "references"):
-        if not getattr(existing, field) and getattr(incoming, field):
-            updates[field] = getattr(incoming, field)
+        combined = list(dict.fromkeys(
+            [*(getattr(existing, field) or []), *(getattr(incoming, field) or [])]
+        ))
+        if combined != (getattr(existing, field) or []):
+            updates[field] = combined
     if not existing.citation_count and incoming.citation_count:
         updates["citation_count"] = incoming.citation_count
 

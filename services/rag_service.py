@@ -40,7 +40,7 @@ def _retrieve_context_from_qdrant(
     If paper_ids are provided, restrict the search to those papers.
     """
     try:
-        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client
+        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client, search_qdrant
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
         embedding = generate_embedding(query)
@@ -55,7 +55,8 @@ def _retrieve_context_from_qdrant(
                 ]
             )
 
-        hits = client.search(
+        hits = search_qdrant(
+            client=client,
             collection_name=PAPERS_COLLECTION,
             query_vector=embedding,
             limit=limit,

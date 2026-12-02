@@ -27,9 +27,14 @@ class TestOpenAlexClient(unittest.TestCase):
                 "publication_year": 2024,
                 "abstract_inverted_index": {"systems": [2], "Research": [0], "for": [1]},
                 "authorships": [{
-                    "author": {"display_name": "A. Researcher"},
+                    "author": {
+                        "display_name": "A. Researcher",
+                        "id": "https://openalex.org/A42",
+                        "orcid": "https://orcid.org/0000-0001-2345-6789",
+                    },
                     "institutions": [{"display_name": "Example University"}],
                 }],
+                "referenced_works": ["https://openalex.org/W456"],
                 "topics": [{"display_name": "Machine Learning"}],
                 "primary_location": {
                     "source": {"display_name": "Example Journal"},
@@ -52,6 +57,9 @@ class TestOpenAlexClient(unittest.TestCase):
         self.assertEqual(paper["abstract"], "Research for systems")
         self.assertEqual(paper["doi"], "10.1234/example")
         self.assertEqual(paper["authors"][0]["affiliations"], ["Example University"])
+        self.assertEqual(paper["authors"][0]["openalex_id"], "A42")
+        self.assertEqual(paper["openalex_id"], "W123")
+        self.assertEqual(paper["references"], ["W456"])
         self.assertEqual(paper["pdf_url"], "https://example.org/paper.pdf")
 
     def test_non_open_access_pdf_is_not_exposed(self):
@@ -220,6 +228,22 @@ class TestProviderIngestion(unittest.TestCase):
         inserted = database.papers.insert_one.call_args.args[0]
         self.assertNotIn("doi", inserted)
         self.assertNotIn("arxiv_id", inserted)
+
+    @patch("database.repositories.author_repository.get_db")
+    def test_create_author_omits_missing_sparse_unique_openalex_id(self, mock_get_db):
+        from database.repositories.author_repository import create_author
+        from models.author import AuthorCreate
+
+        database = MagicMock()
+        database.authors.insert_one.return_value.inserted_id = ObjectId(
+            "507f1f77bcf86cd799439014"
+        )
+        mock_get_db.return_value = database
+
+        create_author(AuthorCreate(name="Author without provider ID"))
+
+        inserted = database.authors.insert_one.call_args.args[0]
+        self.assertNotIn("openalex_id", inserted)
 
 
 class TestDiscoveryRoutes(unittest.TestCase):

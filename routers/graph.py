@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from utils.logger import logger
 
 from services.graph_service import (
@@ -16,6 +16,7 @@ from services.graph_service import (
     get_influential_authors,
     get_influential_papers,
     get_multihop_traversal,
+    get_node_neighborhood,
     get_related_papers,
     get_research_clusters,
     get_shortest_path,
@@ -44,7 +45,7 @@ def related_papers_endpoint(
     paper_id: str,
     limit: int = Query(10, ge=1, le=50),
 ):
-    """Return paper IDs related to the given paper via the Neo4j graph."""
+    """Return papers linked by explicit Qdrant-scored cosine similarities."""
     return {"paper_id": paper_id, "related": get_related_papers(paper_id, limit=limit)}
 
 
@@ -97,6 +98,38 @@ def multihop_traversal_endpoint(
     paper_id: str,
     max_hops: int = Query(2, ge=1, le=4, description="Maximum traversal depth"),
     limit: int = Query(50, ge=1, le=200, description="Max elements to return"),
+    node_types: Optional[List[str]] = Query(
+        None, description="Optional labels to include (Paper, Author, Topic)"
+    ),
 ):
     """Explore multi-hop relationships radiating from a paper across the graph."""
-    return get_multihop_traversal(paper_id, max_hops=max_hops, limit=limit)
+    if node_types and any(item not in {"Paper", "Author", "Topic"} for item in node_types):
+        raise HTTPException(status_code=422, detail="node_types must be Paper, Author, or Topic")
+    return get_multihop_traversal(
+        paper_id,
+        max_hops=max_hops,
+        limit=limit,
+        node_types=node_types,
+    )
+
+
+@router.get("/neighborhood")
+def node_neighborhood_endpoint(
+    node_type: str = Query(..., pattern="^(Paper|Author|Topic)$"),
+    node_key: str = Query(..., min_length=1, max_length=300),
+    max_hops: int = Query(1, ge=1, le=4),
+    limit: int = Query(100, ge=1, le=200),
+    node_types: Optional[List[str]] = Query(
+        None, description="Optional labels to include (Paper, Author, Topic)"
+    ),
+):
+    """Return a bounded neighborhood around a stable Paper, Author, or Topic key."""
+    if node_types and any(item not in {"Paper", "Author", "Topic"} for item in node_types):
+        raise HTTPException(status_code=422, detail="node_types must be Paper, Author, or Topic")
+    return get_node_neighborhood(
+        node_type,
+        node_key,
+        max_hops=max_hops,
+        limit=limit,
+        node_types=node_types,
+    )

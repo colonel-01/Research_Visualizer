@@ -31,6 +31,8 @@ def create_author(author: AuthorCreate) -> Author:
     db = get_db()
     now = datetime.now(tz=timezone.utc)
     doc = author.model_dump(exclude_none=False)
+    if doc.get("openalex_id") is None:
+        doc.pop("openalex_id", None)
     doc["created_at"] = now
     doc["updated_at"] = now
     try:
@@ -77,6 +79,17 @@ def find_by_orcid(orcid: str) -> Optional[Author]:
         return _doc_to_author(doc) if doc else None
     except PyMongoError as exc:
         logger.error(f"MongoDB error fetching author by ORCID: {exc}")
+        return None
+
+
+def find_by_openalex_id(openalex_id: str) -> Optional[Author]:
+    """Find an author by their stable OpenAlex author ID."""
+    db = get_db()
+    try:
+        doc = db.authors.find_one({"openalex_id": openalex_id})
+        return _doc_to_author(doc) if doc else None
+    except PyMongoError as exc:
+        logger.error(f"MongoDB error fetching author by OpenAlex ID: {exc}")
         return None
 
 

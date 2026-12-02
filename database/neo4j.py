@@ -10,11 +10,12 @@ from typing import Generator, Optional
 from utils.logger import logger
 
 try:
-    from neo4j import GraphDatabase, Session
+    from neo4j import GraphDatabase, Session, TrustCustomCAs
     from neo4j.exceptions import AuthError, ServiceUnavailable
 except ImportError:
     GraphDatabase = None
     Session = None
+    TrustCustomCAs = None
     AuthError = Exception
     ServiceUnavailable = Exception
 
@@ -29,12 +30,23 @@ def get_neo4j_driver():
     global _driver
     if _driver is None:
         try:
-            _driver = GraphDatabase.driver(
-                settings.neo4j_uri,
-                auth=(settings.neo4j_user, settings.neo4j_password),
-                max_connection_pool_size=50,
-                connection_timeout=5.0,
-            )
+            uri = settings.neo4j_uri
+            kwargs: dict = {
+                "auth": (settings.neo4j_user, settings.neo4j_password),
+                "max_connection_pool_size": 50,
+                "connection_timeout": 5.0,
+            }
+            if uri.startswith(("neo4j+s://", "bolt+s://")) and TrustCustomCAs is not None:
+                try:
+                    import certifi
+
+                    uri = uri.replace("neo4j+s://", "neo4j://", 1).replace("bolt+s://", "bolt://", 1)
+                    kwargs["encrypted"] = True
+                    kwargs["trusted_certificates"] = TrustCustomCAs(certifi.where())
+                except ImportError:
+                    pass
+
+            _driver = GraphDatabase.driver(uri, **kwargs)
             logger.info(f"Neo4j driver created — {settings.neo4j_uri}")
         except Exception as exc:
             logger.error(f"Failed to create Neo4j driver: {exc}")

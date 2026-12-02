@@ -53,6 +53,8 @@ OPENALEX_API_KEY=your_openalex_api_key
 # Sentence Transformers (MiniLM-L6-v2)
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 VECTOR_SIZE=384
+GRAPH_SIMILARITY_THRESHOLD=0.82
+GRAPH_SIMILARITY_MAX_NEIGHBORS=10
 
 # Application
 ENVIRONMENT=development
@@ -169,21 +171,31 @@ python -m unittest discover tests
 ## Architecture & Data Flow
 
 ### 1. 5-Step Ingestion Pipeline
-1. **MongoDB Atlas**: Deduplicate paper by DOI or arXiv ID; persist full metadata as source of truth.
+1. **MongoDB Atlas**: Deduplicate papers by DOI, arXiv ID, or OpenAlex work ID; persist metadata as the source of truth.
 2. **Qdrant**: Generate 384-dimensional vector using `sentence-transformers/all-MiniLM-L6-v2`; upsert Point with payload filters (`year`, `topics`, `venue`, `doi`, `arxiv_id`).
-3. **Neo4j**: Merge `(:Paper)` node with metadata and citation counts.
+3. **Neo4j**: Merge `(:Paper)` nodes by MongoDB ID and preserve DOI, arXiv, and OpenAlex identifiers plus paper metadata.
 4. **Neo4j Relationships**:
-   - `(:Author)-[:WROTE]->(:Paper)`
-   - `(:Author)-[:COLLABORATED_WITH]->(:Author)`
+   - `(:Author)-[:AUTHORED]->(:Paper)` using provider/MongoDB author metadata and stable author keys.
+   - `(:Paper)-[:HAS_TOPIC]->(:Topic)` using normalized topic names.
+   - `(:Paper)-[:CITES]->(:Paper)` only for explicit reference IDs whose target paper is also persisted; OpenAlex `referenced_works` are retained.
+   - `(:Paper)-[:RELATED_TO]->(:Paper)` only when Qdrant returns an existing paper with cosine similarity at or above `GRAPH_SIMILARITY_THRESHOLD` (default `0.82`). The edge stores its score, metric, embedding model, and cutoff. At most `GRAPH_SIMILARITY_MAX_NEIGHBORS` (default `10`) are considered per paper. MiniLM embeddings are normalized, so the Qdrant cosine score is the similarity measure; this is a semantic signal, not a citation.
    - `(:Author)-[:AFFILIATED_WITH]->(:Institution)`
-   - `(:Paper)-[:BELONGS_TO]->(:Topic)`
    - `(:Paper)-[:USES_METHOD]->(:Methodology)`
    - `(:Paper)-[:USES_DATASET]->(:Dataset)`
-   - `(:Paper)-[:CITES]->(:Paper)`
 5. **Sync Tracking**: Update `sync_status.qdrant_synced` and `sync_status.neo4j_synced` flags in MongoDB.
+
+Run `python scripts/init_neo4j.py` after deploying this graph update. It
+backfills stable author/topic keys, consolidates normalized duplicate topic
+nodes, and migrates legacy `WROTE`/`BELONGS_TO` relationships to `AUTHORED`/
+`HAS_TOPIC` before applying uniqueness constraints. The graph API's
+`GET /graph/neighborhood?node_type=Paper&node_key=<mongo-paper-id>` endpoint
+returns actual persisted node labels, metadata, relationship types, and scores.
+The Graph Explorer filters Paper/Author/Topic nodes and can load a selected
+node's bounded neighborhood. Existing graph nodes aren't verified or migrated
+until that script is run against the configured Neo4j instance.
 
 ### 2. Graceful Degradation
 - **MongoDB** is the primary source of truth.
 - If **Qdrant** is unreachable: Ingestion succeeds in MongoDB, marks `qdrant_synced=False`, and vector search degrades to empty lists or text-only fallback.
-- If **Neo4j** is unreachable: Ingestion succeeds in MongoDB, marks `neo4j_synced=False`, and graph endpoints return empty networks or isolated root nodes.
+- If **Neo4j** is unreachable: Ingestion succeeds in MongoDB, marks `neo4j_synced=False`, and graph endpoints return no graph data rather than synthetic nodes.
 - Background worker catches up any failed downstream writes as soon as connections recover.

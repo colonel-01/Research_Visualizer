@@ -58,6 +58,8 @@ try:
         # ── Sentence Transformers ─────────────────────────────────────────────────
         embedding_model: str = Field(default="sentence-transformers/all-MiniLM-L6-v2")
         vector_size: int = Field(default=384)
+        graph_similarity_threshold: float = Field(default=0.82, ge=0.0, le=1.0)
+        graph_similarity_max_neighbors: int = Field(default=10, ge=1, le=100)
 
 except ImportError:
     # Graceful fallback when pydantic-settings is not yet installed in host environment
@@ -79,6 +81,8 @@ except ImportError:
             self.log_level = os.getenv("LOG_LEVEL", "INFO")
             self.embedding_model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
             self.vector_size = int(os.getenv("VECTOR_SIZE", "384"))
+            self.graph_similarity_threshold = float(os.getenv("GRAPH_SIMILARITY_THRESHOLD", "0.82"))
+            self.graph_similarity_max_neighbors = int(os.getenv("GRAPH_SIMILARITY_MAX_NEIGHBORS", "10"))
 
 
 @lru_cache(maxsize=1)

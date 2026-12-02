@@ -35,7 +35,7 @@ def create_paper(paper: PaperCreate) -> Paper:
     db = get_db()
     now = datetime.now(tz=timezone.utc)
     doc = paper.model_dump(exclude_none=False)
-    for optional_unique_id in ("doi", "arxiv_id"):
+    for optional_unique_id in ("doi", "arxiv_id", "openalex_id"):
         if doc.get(optional_unique_id) is None:
             doc.pop(optional_unique_id)
     doc["created_at"] = now
@@ -86,6 +86,17 @@ def get_paper_by_arxiv_id(arxiv_id: str) -> Optional[Paper]:
         return _doc_to_paper(doc) if doc else None
     except PyMongoError as exc:
         logger.error(f"MongoDB error fetching paper by arxiv_id {arxiv_id}: {exc}")
+        return None
+
+
+def get_paper_by_openalex_id(openalex_id: str) -> Optional[Paper]:
+    """Retrieve a paper by its normalized OpenAlex work ID."""
+    db = get_db()
+    try:
+        doc = db.papers.find_one({"openalex_id": openalex_id})
+        return _doc_to_paper(doc) if doc else None
+    except PyMongoError as exc:
+        logger.error(f"MongoDB error fetching paper by OpenAlex ID {openalex_id}: {exc}")
         return None
 
 

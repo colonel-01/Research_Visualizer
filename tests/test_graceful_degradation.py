@@ -31,8 +31,7 @@ class TestGracefulDegradation(unittest.TestCase):
         self.assertIn("nodes", result)
         self.assertIn("edges", result)
         self.assertEqual(len(result["edges"]), 0)
-        self.assertEqual(len(result["nodes"]), 1)
-        self.assertEqual(result["nodes"][0]["id"], "paper_123")
+        self.assertEqual(len(result["nodes"]), 0)
 
     @patch("services.graph_service.get_neo4j_session")
     def test_author_collaborations_degrades_gracefully(self, mock_session):

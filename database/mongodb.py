@@ -30,16 +30,22 @@ def get_client() -> MongoClient:
     global _client
     if _client is None:
         try:
-            _client = MongoClient(
-                settings.mongodb_uri,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-                socketTimeoutMS=10000,
-                maxPoolSize=50,
-                minPoolSize=5,
-                retryWrites=True,
-                retryReads=True,
-            )
+            client_kwargs: dict = {
+                "serverSelectionTimeoutMS": 5000,
+                "connectTimeoutMS": 5000,
+                "socketTimeoutMS": 10000,
+                "maxPoolSize": 50,
+                "minPoolSize": 5,
+                "retryWrites": True,
+                "retryReads": True,
+            }
+            if "mongodb+srv://" in settings.mongodb_uri or "tls=true" in settings.mongodb_uri.lower():
+                try:
+                    import certifi
+                    client_kwargs["tlsCAFile"] = certifi.where()
+                except ImportError:
+                    pass
+            _client = MongoClient(settings.mongodb_uri, **client_kwargs)
             logger.info("MongoDB client created.")
         except Exception as exc:
             logger.error(f"Failed to create MongoDB client: {exc}")
@@ -63,6 +69,7 @@ def _ensure_indexes(db: Database) -> None:
         # Papers
         db.papers.create_index([("doi", 1)], unique=True, sparse=True)
         db.papers.create_index([("arxiv_id", 1)], unique=True, sparse=True)
+        db.papers.create_index([("openalex_id", 1)], unique=True, sparse=True)
         db.papers.create_index([("title", "text"), ("abstract", "text")])
         db.papers.create_index([("year", -1)])
         db.papers.create_index([("topics", 1)])
@@ -74,6 +81,7 @@ def _ensure_indexes(db: Database) -> None:
         # Authors
         db.authors.create_index([("name", 1)])
         db.authors.create_index([("orcid", 1)], sparse=True)
+        db.authors.create_index([("openalex_id", 1)], unique=True, sparse=True)
 
         # Topics
         db.topics.create_index([("name", 1)], unique=True)

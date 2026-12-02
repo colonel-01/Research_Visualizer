@@ -37,24 +37,58 @@ def get_qdrant_client() -> QdrantClient:
     global _qdrant_client
     if _qdrant_client is None:
         try:
-            kwargs: dict = (
-                {"url": settings.qdrant_url}
-                if settings.qdrant_url
-                else {"host": settings.qdrant_host, "port": settings.qdrant_port}
-            )
+            kwargs: dict = {}
+            qurl = (settings.qdrant_url or "").strip()
+            if qurl and not (
+                qurl in ("http://localhost:6333", "http://127.0.0.1:6333")
+                and settings.qdrant_host not in ("localhost", "127.0.0.1")
+            ):
+                kwargs["url"] = qurl
+                target_desc = qurl
+            else:
+                kwargs["host"] = settings.qdrant_host
+                kwargs["port"] = settings.qdrant_port
+                target_desc = f"{settings.qdrant_host}:{settings.qdrant_port}"
+
             if settings.qdrant_api_key:
                 kwargs["api_key"] = settings.qdrant_api_key
             _qdrant_client = QdrantClient(**kwargs)
-            logger.info(
-                "Qdrant client created — configured URL"
-                if settings.qdrant_url
-                else f"Qdrant client created — {settings.qdrant_host}:{settings.qdrant_port}"
-            )
+            logger.info(f"Qdrant client created — {target_desc}")
             _ensure_collection(_qdrant_client)
         except Exception as exc:
             logger.error(f"Failed to create Qdrant client: {exc}")
             raise
     return _qdrant_client
+
+
+def search_qdrant(
+    client: QdrantClient,
+    collection_name: str,
+    query_vector: list,
+    limit: int = 10,
+    query_filter=None,
+    with_payload: bool = True,
+):
+    """
+    Compatibility wrapper for Qdrant vector search.
+    Uses `query_points` (qdrant-client >= 1.16) and falls back to `search` for older versions.
+    """
+    if hasattr(client, "query_points"):
+        response = client.query_points(
+            collection_name=collection_name,
+            query=query_vector,
+            limit=limit,
+            query_filter=query_filter,
+            with_payload=with_payload,
+        )
+        return response.points
+    return client.search(
+        collection_name=collection_name,
+        query_vector=query_vector,
+        limit=limit,
+        query_filter=query_filter,
+        with_payload=with_payload,
+    )
 
 
 def _ensure_collection(client: QdrantClient) -> None:

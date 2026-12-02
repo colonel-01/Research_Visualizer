@@ -45,7 +45,7 @@ def semantic_search(
         {"year": {"gte": 2020}, "topics": "machine learning"}
     """
     try:
-        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client
+        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client, search_qdrant
         from qdrant_client.models import Filter, FieldCondition, MatchValue, Range
 
         embedding = generate_embedding(query)
@@ -71,7 +71,8 @@ def semantic_search(
             if conditions:
                 qdrant_filter = Filter(must=conditions)
 
-        hits = client.search(
+        hits = search_qdrant(
+            client=client,
             collection_name=PAPERS_COLLECTION,
             query_vector=embedding,
             limit=limit,
@@ -141,7 +142,7 @@ def find_similar_papers(paper_id: str, limit: int = 10) -> List[Dict[str, Any]]:
     from Qdrant and querying neighbours.
     """
     try:
-        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client
+        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client, search_qdrant
 
         # Derive the Qdrant point_id the same way ingestion does
         point_id = int(paper_id[:16], 16) % (2**63)
@@ -161,7 +162,8 @@ def find_similar_papers(paper_id: str, limit: int = 10) -> List[Dict[str, Any]]:
         stored_vector = points[0].vector
 
         # Search for neighbours
-        hits = client.search(
+        hits = search_qdrant(
+            client=client,
             collection_name=PAPERS_COLLECTION,
             query_vector=stored_vector,
             limit=limit + 1,  # +1 to exclude self

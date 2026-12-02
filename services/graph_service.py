@@ -11,53 +11,178 @@ from utils.logger import logger
 from database.neo4j import get_neo4j_session
 
 
+def _stable_node_id(label: str, props: Dict[str, Any]) -> Optional[str]:
+    candidates = {
+        "Paper": props.get("paper_id"),
+        "Author": props.get("author_key") or props.get("author_id"),
+        "Topic": props.get("topic_key") or props.get("name"),
+    }
+    value = candidates.get(label) or props.get("name")
+    return str(value) if value is not None else None
+
+
+def _graph_node(labels: List[str], props: Dict[str, Any], node_id: Optional[str]) -> Optional[dict]:
+    label = next((name for name in ("Paper", "Author", "Topic") if name in labels), labels[0] if labels else "Node")
+    stable_id = node_id or _stable_node_id(label, props)
+    if not stable_id:
+        return None
+    return {
+        "id": stable_id,
+        "label": label,
+        "name": props.get("title") or props.get("name") or stable_id,
+        "title": props.get("title"),
+        "properties": props,
+    }
+
+
+def get_node_neighborhood(
+    node_type: str,
+    node_key: str,
+    *,
+    max_hops: int = 2,
+    limit: int = 100,
+    node_types: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Return persisted graph nodes and edges around a stable node key."""
+    allowed_types = set(node_types or ["Paper", "Author", "Topic"])
+    nodes: Dict[str, dict] = {}
+    edges: Dict[tuple, dict] = {}
+    identity_predicate = """
+        CASE $node_type
+            WHEN 'Paper' THEN root.paper_id = $node_key
+            WHEN 'Author' THEN root.author_key = $node_key OR root.author_id = $node_key
+            WHEN 'Topic' THEN root.topic_key = $node_key OR root.name = $node_key
+            ELSE false
+        END
+    """
+    try:
+        with get_neo4j_session() as session:
+            root_records = session.run(
+                f"""
+                MATCH (root)
+                WHERE {identity_predicate}
+                RETURN labels(root) AS labels,
+                       properties(root) AS props,
+                       coalesce(root.paper_id, root.author_key, root.topic_key, root.name) AS node_key
+                LIMIT 1
+                """,
+                node_type=node_type,
+                node_key=node_key,
+            )
+            root_record = next(iter(root_records), None)
+            if root_record is None:
+                return {"nodes": [], "edges": []}
+
+            root_node = _graph_node(
+                root_record["labels"], root_record["props"], root_record["node_key"]
+            )
+            if root_node:
+                nodes[root_node["id"]] = root_node
+
+            records = session.run(
+                f"""
+                MATCH path = (root)-[*1..4]-(target)
+                WHERE {identity_predicate}
+                    AND length(path) <= $max_hops
+                    AND all(r IN relationships(path) WHERE type(r) IN $relationship_types)
+                RETURN
+                    [n IN nodes(path) | {{
+                        labels: labels(n),
+                        props: properties(n),
+                        node_key: coalesce(n.paper_id, n.author_key, n.topic_key, n.name)
+                    }}] AS path_nodes,
+                    [r IN relationships(path) | {{
+                        type: type(r),
+                        source: coalesce(startNode(r).paper_id, startNode(r).author_key, startNode(r).topic_key, startNode(r).name),
+                        target: coalesce(endNode(r).paper_id, endNode(r).author_key, endNode(r).topic_key, endNode(r).name),
+                        props: properties(r)
+                    }}] AS path_edges
+                LIMIT $limit
+                """,
+                node_type=node_type,
+                node_key=node_key,
+                max_hops=max_hops,
+                limit=limit,
+                relationship_types=["AUTHORED", "HAS_TOPIC", "CITES", "RELATED_TO"],
+            )
+            for record in records:
+                for item in record["path_nodes"]:
+                    node = _graph_node(item["labels"], item["props"], item["node_key"])
+                    if node and (node["label"] in allowed_types or node["id"] == (root_node or {}).get("id")):
+                        nodes[node["id"]] = node
+                for item in record["path_edges"]:
+                    source = str(item["source"]) if item["source"] is not None else None
+                    target = str(item["target"]) if item["target"] is not None else None
+                    if source and target and source in nodes and target in nodes:
+                        edge = {
+                            "source": source,
+                            "target": target,
+                            "type": item["type"],
+                            "properties": item["props"],
+                        }
+                        edges[(source, target, item["type"])] = edge
+    except Exception as exc:
+        logger.warning(f"get_node_neighborhood failed for {node_type} {node_key}: {exc}")
+
+    return {"nodes": list(nodes.values()), "edges": list(edges.values())}
+
+
 def get_citation_network(paper_id: str, depth: int = 2) -> Dict[str, Any]:
     """
     Return a nodes/edges structure for visualising citation relationships
     up to `depth` hops away from `paper_id`.
     """
     nodes: Dict[str, dict] = {}
-    edges: List[dict] = []
-
+    edges: Dict[tuple, dict] = {}
     try:
         with get_neo4j_session() as session:
+            root_result = session.run(
+                """
+                MATCH (p:Paper {paper_id: $paper_id})
+                RETURN properties(p) AS props
+                """,
+                paper_id=paper_id,
+            )
+            root_record = next(iter(root_result), None)
+            if root_record is None:
+                return {"nodes": [], "edges": []}
+            root = _graph_node(["Paper"], root_record["props"], paper_id)
+            if root:
+                nodes[paper_id] = root
+
             result = session.run(
                 """
-                MATCH path = (p:Paper {paper_id: $paper_id})-[:CITES*1..$depth]-(related:Paper)
-                UNWIND nodes(path) AS n
-                UNWIND relationships(path) AS r
-                RETURN DISTINCT
-                    n.paper_id AS node_id,
-                    n.title AS title,
-                    n.year AS year,
-                    n.citation_count AS citation_count,
-                    startNode(r).paper_id AS src,
-                    endNode(r).paper_id AS tgt
+                MATCH path = (p:Paper {paper_id: $paper_id})-[:CITES*1..4]-(related:Paper)
+                WHERE length(path) <= $depth
+                RETURN
+                    [n IN nodes(path) | {props: properties(n), node_key: n.paper_id}] AS path_nodes,
+                    [r IN relationships(path) | {
+                        source: startNode(r).paper_id,
+                        target: endNode(r).paper_id,
+                        type: type(r),
+                        props: properties(r)
+                    }] AS path_edges
+                LIMIT 200
                 """,
                 paper_id=paper_id,
                 depth=depth,
             )
             for record in result:
-                nid = record["node_id"]
-                if nid and nid not in nodes:
-                    nodes[nid] = {
-                        "id": nid,
-                        "title": record["title"] or "",
-                        "year": record["year"],
-                        "citation_count": record["citation_count"] or 0,
+                for item in record["path_nodes"]:
+                    node = _graph_node(["Paper"], item["props"], item["node_key"])
+                    if node:
+                        nodes[node["id"]] = node
+                for item in record["path_edges"]:
+                    edge = {
+                        "source": item["source"],
+                        "target": item["target"],
+                        "type": item["type"],
+                        "properties": item["props"],
                     }
-                if record["src"] and record["tgt"]:
-                    edges.append(
-                        {"source": record["src"], "target": record["tgt"], "type": "CITES"}
-                    )
+                    edges[(edge["source"], edge["target"], edge["type"])] = edge
     except Exception as exc:
         logger.warning(f"get_citation_network failed for {paper_id}: {exc}")
-
-    # Ensure the root node is always present
-    if paper_id not in nodes:
-        nodes[paper_id] = {"id": paper_id, "title": "", "year": None, "citation_count": 0}
-
-    return {"nodes": list(nodes.values()), "edges": edges}
+    return {"nodes": list(nodes.values()), "edges": list(edges.values())}
 
 
 def get_author_collaborations(author_id: str) -> Dict[str, Any]:
@@ -69,24 +194,28 @@ def get_author_collaborations(author_id: str) -> Dict[str, Any]:
         with get_neo4j_session() as session:
             result = session.run(
                 """
-                MATCH (a:Author {author_id: $author_id})-[:WROTE]->(p:Paper)<-[:WROTE]-(co:Author)
+                MATCH (a:Author {author_id: $author_id})-[:AUTHORED]->(p:Paper)<-[:AUTHORED]-(co:Author)
                 WHERE co.author_id <> $author_id
                 RETURN DISTINCT
-                    co.author_id AS co_id,
+                    a.author_key AS root_id,
+                    co.author_key AS co_id,
+                    co.name AS co_name,
                     p.paper_id AS paper_id,
                     p.title AS paper_title
                 """,
                 author_id=author_id,
             )
             for record in result:
+                root_id = record["root_id"] or author_id
                 co_id = record["co_id"]
                 if co_id and co_id not in nodes:
-                    nodes[co_id] = {"id": co_id}
+                    nodes[co_id] = {"id": co_id, "label": "Author", "name": record["co_name"]}
                 if co_id:
                     edges.append(
                         {
-                            "source": author_id,
+                            "source": root_id,
                             "target": co_id,
+                            "type": "COAUTHORED_ON",
                             "paper_id": record["paper_id"],
                             "paper_title": record["paper_title"],
                         }
@@ -94,31 +223,25 @@ def get_author_collaborations(author_id: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning(f"get_author_collaborations failed for {author_id}: {exc}")
 
-    nodes[author_id] = {"id": author_id, "is_root": True}
+    if author_id not in nodes:
+        root_id = next((edge["source"] for edge in edges), author_id)
+        if root_id not in nodes:
+            nodes[root_id] = {"id": root_id, "label": "Author", "name": author_id, "is_root": True}
     return {"nodes": list(nodes.values()), "edges": edges}
 
 
 def get_related_papers(paper_id: str, limit: int = 10) -> List[str]:
     """
-    Return paper IDs related to `paper_id` via direct RELATED_TO links,
-    shared topics, shared methodology, or co-citation in Neo4j.
+    Return paper IDs connected by an explicit Qdrant-scored RELATED_TO edge.
     """
     related: List[str] = []
     try:
         with get_neo4j_session() as session:
             result = session.run(
                 """
-                MATCH (p:Paper {paper_id: $paper_id})
-                OPTIONAL MATCH (p)-[:RELATED_TO]->(rel:Paper)
-                OPTIONAL MATCH (p)-[:BELONGS_TO]->(t:Topic)<-[:BELONGS_TO]-(t_rel:Paper)
-                WHERE t_rel.paper_id <> $paper_id
-                OPTIONAL MATCH (p)-[:USES_METHOD]->(m:Methodology)<-[:USES_METHOD]-(m_rel:Paper)
-                WHERE m_rel.paper_id <> $paper_id
-                WITH coalesce(rel.paper_id, t_rel.paper_id, m_rel.paper_id) AS candidate_id,
-                     count(t_rel) + count(m_rel) + (case when rel is not null then 3 else 0 end) AS relevance
-                WHERE candidate_id IS NOT NULL AND candidate_id <> $paper_id
-                RETURN candidate_id
-                ORDER BY relevance DESC
+                MATCH (p:Paper {paper_id: $paper_id})-[r:RELATED_TO]-(related:Paper)
+                RETURN related.paper_id AS candidate_id, max(r.score) AS score
+                ORDER BY score DESC
                 LIMIT $limit
                 """,
                 paper_id=paper_id,
@@ -161,7 +284,8 @@ def get_influential_papers(topic: str, limit: int = 10) -> List[Dict[str, Any]]:
         with get_neo4j_session() as session:
             result = session.run(
                 """
-                MATCH (t:Topic {name: $topic})<-[:BELONGS_TO]-(p:Paper)
+                MATCH (t:Topic)<-[:HAS_TOPIC]-(p:Paper)
+                WHERE t.topic_key = $topic_key OR t.name = $topic
                 WITH p, p.citation_count AS citations
                 ORDER BY citations DESC
                 LIMIT $limit
@@ -169,6 +293,7 @@ def get_influential_papers(topic: str, limit: int = 10) -> List[Dict[str, Any]]:
                        p.year AS year, citations
                 """,
                 topic=topic,
+                topic_key=" ".join(topic.split()).casefold(),
                 limit=limit,
             )
             for r in result:
@@ -196,11 +321,13 @@ def get_research_clusters(topic: str) -> Dict[str, Any]:
             # Group by methodology
             result = session.run(
                 """
-                MATCH (t:Topic {name: $topic})<-[:BELONGS_TO]-(p:Paper)-[:USES_METHOD]->(m:Methodology)
+                MATCH (t:Topic)<-[:HAS_TOPIC]-(p:Paper)-[:USES_METHOD]->(m:Methodology)
+                WHERE t.topic_key = $topic_key OR t.name = $topic
                 RETURN m.name AS cluster_name, collect(p.paper_id) AS paper_ids
                 LIMIT 20
                 """,
                 topic=topic,
+                topic_key=" ".join(topic.split()).casefold(),
             )
             for r in result:
                 clusters[r["cluster_name"]] = r["paper_ids"]
@@ -217,25 +344,28 @@ def get_author_network(topic: str) -> Dict[str, Any]:
         with get_neo4j_session() as session:
             result = session.run(
                 """
-                MATCH (t:Topic {name: $topic})<-[:BELONGS_TO]-(p:Paper)<-[:WROTE]-(a:Author)
+                MATCH (t:Topic)<-[:HAS_TOPIC]-(p:Paper)<-[:AUTHORED]-(a:Author)
+                WHERE t.topic_key = $topic_key OR t.name = $topic
                 WITH a, collect(p.paper_id) AS papers
-                MATCH (a)-[:WROTE]->(p2:Paper)<-[:WROTE]-(co:Author)
+                MATCH (a)-[:AUTHORED]->(p2:Paper)<-[:AUTHORED]-(co:Author)
                 WHERE co.author_id <> a.author_id
-                RETURN DISTINCT a.author_id AS a_id, co.author_id AS co_id,
+                RETURN DISTINCT a.author_key AS a_id, co.author_key AS co_id,
+                       a.name AS a_name, co.name AS co_name,
                        size(papers) AS paper_count
                 LIMIT 200
                 """,
                 topic=topic,
+                topic_key=" ".join(topic.split()).casefold(),
             )
             for r in result:
                 a_id = r["a_id"]
                 co_id = r["co_id"]
                 if a_id and a_id not in nodes:
-                    nodes[a_id] = {"id": a_id, "paper_count": r["paper_count"]}
+                    nodes[a_id] = {"id": a_id, "label": "Author", "name": r["a_name"], "paper_count": r["paper_count"]}
                 if co_id and co_id not in nodes:
-                    nodes[co_id] = {"id": co_id, "paper_count": 0}
+                    nodes[co_id] = {"id": co_id, "label": "Author", "name": r["co_name"], "paper_count": 0}
                 if a_id and co_id:
-                    edges.append({"source": a_id, "target": co_id})
+                    edges.append({"source": a_id, "target": co_id, "type": "COAUTHORED_ON"})
     except Exception as exc:
         logger.warning(f"get_author_network failed for topic '{topic}': {exc}")
     return {"topic": topic, "nodes": list(nodes.values()), "edges": edges}
@@ -251,20 +381,21 @@ def get_influential_authors(topic: Optional[str] = None, limit: int = 10) -> Lis
         with get_neo4j_session() as session:
             if topic:
                 query = """
-                MATCH (t:Topic {name: $topic})<-[:BELONGS_TO]-(p:Paper)<-[:WROTE]-(a:Author)
+                MATCH (t:Topic)<-[:HAS_TOPIC]-(p:Paper)<-[:AUTHORED]-(a:Author)
+                WHERE t.topic_key = $topic_key OR t.name = $topic
                 WITH a, count(DISTINCT p) AS papers_authored, coalesce(sum(p.citation_count), 0) AS total_citations
                 ORDER BY total_citations DESC, papers_authored DESC
                 LIMIT $limit
-                RETURN a.author_id AS author_id, papers_authored, total_citations
+                RETURN a.author_key AS author_id, a.name AS name, papers_authored, total_citations
                 """
-                result = session.run(query, topic=topic, limit=limit)
+                result = session.run(query, topic=topic, topic_key=" ".join(topic.split()).casefold(), limit=limit)
             else:
                 query = """
-                MATCH (a:Author)-[:WROTE]->(p:Paper)
+                MATCH (a:Author)-[:AUTHORED]->(p:Paper)
                 WITH a, count(DISTINCT p) AS papers_authored, coalesce(sum(p.citation_count), 0) AS total_citations
                 ORDER BY total_citations DESC, papers_authored DESC
                 LIMIT $limit
-                RETURN a.author_id AS author_id, papers_authored, total_citations
+                RETURN a.author_key AS author_id, a.name AS name, papers_authored, total_citations
                 """
                 result = session.run(query, limit=limit)
 
@@ -272,6 +403,7 @@ def get_influential_authors(topic: Optional[str] = None, limit: int = 10) -> Lis
                 authors.append(
                     {
                         "author_id": r["author_id"],
+                        "name": r["name"],
                         "papers_authored": r["papers_authored"],
                         "total_citations": r["total_citations"],
                     }
@@ -285,56 +417,17 @@ def get_multihop_traversal(
     start_paper_id: str,
     max_hops: int = 2,
     limit: int = 50,
+    node_types: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Explore multi-hop relationships radiating from a paper across citations,
     topics, authors, methodologies, and datasets.
     """
-    nodes: Dict[str, dict] = {}
-    edges: List[dict] = []
-    try:
-        with get_neo4j_session() as session:
-            result = session.run(
-                """
-                MATCH path = (p:Paper {paper_id: $paper_id})-[*1..$max_hops]-(target)
-                UNWIND nodes(path) AS n
-                UNWIND relationships(path) AS r
-                WITH DISTINCT n, r
-                LIMIT $limit
-                RETURN
-                    labels(n) AS labels,
-                    properties(n) AS props,
-                    id(n) AS node_id,
-                    type(r) AS rel_type,
-                    id(startNode(r)) AS src_id,
-                    id(endNode(r)) AS tgt_id
-                """,
-                paper_id=start_paper_id,
-                max_hops=max_hops,
-                limit=limit,
-            )
-            for r in result:
-                nid = str(r["node_id"])
-                if nid not in nodes:
-                    labels = r["labels"]
-                    props = r["props"]
-                    label = labels[0] if labels else "Node"
-                    display_name = props.get("title") or props.get("name") or props.get("paper_id") or props.get("author_id") or nid
-                    nodes[nid] = {
-                        "id": nid,
-                        "label": label,
-                        "name": display_name,
-                        "properties": props,
-                    }
-                edges.append(
-                    {
-                        "source": str(r["src_id"]),
-                        "target": str(r["tgt_id"]),
-                        "type": r["rel_type"],
-                    }
-                )
-    except Exception as exc:
-        logger.warning(f"get_multihop_traversal failed for {start_paper_id}: {exc}")
-
-    return {"nodes": list(nodes.values()), "edges": edges}
+    return get_node_neighborhood(
+        "Paper",
+        start_paper_id,
+        max_hops=max_hops,
+        limit=limit,
+        node_types=node_types,
+    )
 

@@ -109,10 +109,11 @@ def get_recommendations_for_user(user_id: str, limit: int = 10) -> List[Dict[str
     try:
         profile_embedding = _get_user_profile_embedding(user_id)
         if profile_embedding:
-            from database.qdrant import PAPERS_COLLECTION, get_qdrant_client
+            from database.qdrant import PAPERS_COLLECTION, get_qdrant_client, search_qdrant
 
             client = get_qdrant_client()
-            hits = client.search(
+            hits = search_qdrant(
+                client=client,
                 collection_name=PAPERS_COLLECTION,
                 query_vector=profile_embedding,
                 limit=limit * 2,

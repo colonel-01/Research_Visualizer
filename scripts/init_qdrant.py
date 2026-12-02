@@ -14,6 +14,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from utils.logger import logger
+from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
     PayloadSchemaType,
@@ -21,15 +22,30 @@ from qdrant_client.models import (
 )
 
 from config import settings
-from database.qdrant import get_qdrant_client
 
 COLLECTION_NAME = "papers"
 VECTOR_SIZE = settings.vector_size  # all-MiniLM-L6-v2 -> 384
 
 
 def init_qdrant(recreate: bool = False) -> None:
-    client = get_qdrant_client()
-    logger.info("Connected to configured Qdrant service")
+    kwargs: dict = {}
+    qurl = (settings.qdrant_url or "").strip()
+    if qurl and not (
+        qurl in ("http://localhost:6333", "http://127.0.0.1:6333")
+        and settings.qdrant_host not in ("localhost", "127.0.0.1")
+    ):
+        kwargs["url"] = qurl
+        target_desc = qurl
+    else:
+        kwargs["host"] = settings.qdrant_host
+        kwargs["port"] = settings.qdrant_port
+        target_desc = f"{settings.qdrant_host}:{settings.qdrant_port}"
+
+    if settings.qdrant_api_key:
+        kwargs["api_key"] = settings.qdrant_api_key
+
+    client = QdrantClient(**kwargs)
+    logger.info(f"Connected to Qdrant at {target_desc}")
 
     existing = [c.name for c in client.get_collections().collections]
 
@@ -98,7 +114,7 @@ def init_qdrant(recreate: bool = False) -> None:
     info = client.get_collection(COLLECTION_NAME)
     logger.info(
         f"Collection info: status={info.status}, "
-        f"indexed_vectors_count={info.indexed_vectors_count}, "
+        f"vectors_count={getattr(info, 'vectors_count', info.points_count)}, "
         f"points_count={info.points_count}"
     )
     logger.info("Qdrant initialisation complete.")

@@ -11,6 +11,14 @@ from services.provider_http import ProviderAPIError, get_provider_response
 
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 _WORK_ID_PATTERN = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)$", re.IGNORECASE)
+_AUTHOR_ID_PATTERN = re.compile(r"^(?:https?://openalex\.org/)?(A\d+)$", re.IGNORECASE)
+
+
+def _openalex_id(value: Any, pattern: re.Pattern[str]) -> str | None:
+    if not isinstance(value, str):
+        return None
+    match = pattern.fullmatch(value.strip())
+    return match.group(1).upper() if match else None
 
 
 def _doi_value(value: str | None) -> str | None:
@@ -76,7 +84,12 @@ def normalize_work(work: Dict[str, Any]) -> Dict[str, Any]:
             for institution in authorship.get("institutions") or []
             if institution.get("display_name")
         ]
-        authors.append({"name": name, "affiliations": affiliations})
+        authors.append({
+            "name": name,
+            "affiliations": affiliations,
+            "openalex_id": _openalex_id(author.get("id"), _AUTHOR_ID_PATTERN),
+            "orcid": author.get("orcid"),
+        })
 
     topics = [
         topic.get("display_name")
@@ -94,6 +107,7 @@ def normalize_work(work: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "provider_id": work.get("id"),
+        "openalex_id": _openalex_id(work.get("id"), _WORK_ID_PATTERN),
         "title": (work.get("title") or "").strip(),
         "abstract": _abstract_from_index(work.get("abstract_inverted_index")),
         "authors": authors,
@@ -103,7 +117,11 @@ def normalize_work(work: Dict[str, Any]) -> Dict[str, Any]:
         "year": work.get("publication_year"),
         "venue": source.get("display_name"),
         "citation_count": work.get("cited_by_count") or 0,
-        "references": [],
+        "references": list(dict.fromkeys(
+            identifier
+            for reference in work.get("referenced_works") or []
+            if (identifier := _openalex_id(reference, _WORK_ID_PATTERN))
+        )),
         "url": (location.get("landing_page_url") if isinstance(location, dict) else None)
         or work.get("id"),
         "pdf_url": pdf_url if is_open_access else None,
