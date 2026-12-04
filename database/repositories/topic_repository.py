@@ -5,6 +5,7 @@ database/repositories/topic_repository.py — CRUD for topics collection.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import List, Optional
 
 try:
@@ -62,7 +63,7 @@ def find_by_name(name: str) -> Optional[Topic]:
     """Exact (case-insensitive) name lookup."""
     db = get_db()
     try:
-        doc = db.topics.find_one({"name": {"$regex": f"^{name}$", "$options": "i"}})
+        doc = db.topics.find_one({"name": {"$regex": f"^{re.escape(name.strip())}$", "$options": "i"}})
         return _doc_to_topic(doc) if doc else None
     except PyMongoError as exc:
         logger.error(f"MongoDB error finding topic by name '{name}': {exc}")
@@ -74,7 +75,7 @@ def search_topics(query: str, limit: int = 10) -> List[Topic]:
     db = get_db()
     try:
         cursor = db.topics.find(
-            {"name": {"$regex": query, "$options": "i"}}
+            {"name": {"$regex": re.escape(query.strip()), "$options": "i"}}
         ).limit(limit)
         return [_doc_to_topic(doc) for doc in cursor]
     except PyMongoError as exc:
@@ -123,7 +124,14 @@ def list_topics(skip: int = 0, limit: int = 50) -> List[Topic]:
 
 def get_or_create_topic(name: str, description: Optional[str] = None) -> Topic:
     """Return existing topic by name, or create a new one."""
-    existing = find_by_name(name)
+    cleaned = " ".join(name.split())
+    existing = find_by_name(cleaned)
     if existing:
         return existing
-    return create_topic(TopicCreate(name=name, description=description))
+    try:
+        return create_topic(TopicCreate(name=cleaned, description=description))
+    except DuplicateKeyError:
+        existing = find_by_name(cleaned)
+        if existing:
+            return existing
+        raise

@@ -339,6 +339,15 @@
   <script>
     let network = null;
 
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function switchTab(tab) {
       const tabs = ['graph', 'search', 'ingest', 'rag', 'recommendations', 'sync'];
       tabs.forEach(t => {
@@ -353,6 +362,7 @@
       activeBtn.classList.remove('border-transparent', 'text-slate-400');
 
       if (tab === 'sync') loadSyncStats();
+      if (tab === 'recommendations') loadRecommendations();
       if (tab === 'graph' && !network) initDefaultGraph();
     }
 
@@ -431,6 +441,10 @@
         interaction: { hover: true, tooltipDelay: 100 }
       };
 
+      if (network) {
+        network.destroy();
+        network = null;
+      }
       network = new vis.Network(container, data, options);
 
       network.on('click', function(params) {
@@ -447,18 +461,24 @@
       if (!node) return;
       const raw = node.raw || {};
       let html = `<div class="p-3 bg-slate-950 rounded-lg border border-slate-800 space-y-2">`;
-      html += `<div class="font-bold text-sm text-indigo-400">${node.label}</div>`;
-      html += `<div><span class="text-slate-500">ID:</span> <span class="font-mono text-[10px] text-slate-300">${node.id}</span></div>`;
-      if (raw.year) html += `<div><span class="text-slate-500">Year:</span> ${raw.year}</div>`;
-      if (raw.citation_count !== undefined) html += `<div><span class="text-slate-500">Citations:</span> ${raw.citation_count}</div>`;
+      html += `<div class="font-bold text-sm text-indigo-400">${escapeHtml(node.label)}</div>`;
+      html += `<div><span class="text-slate-500">ID:</span> <span class="font-mono text-[10px] text-slate-300">${escapeHtml(node.id)}</span></div>`;
+      if (raw.year) html += `<div><span class="text-slate-500">Year:</span> ${escapeHtml(raw.year)}</div>`;
+      if (raw.citation_count !== undefined) html += `<div><span class="text-slate-500">Citations:</span> ${escapeHtml(raw.citation_count)}</div>`;
       if (raw.properties) {
         for (const [k, v] of Object.entries(raw.properties)) {
-          if (k !== 'title' && k !== 'name') html += `<div><span class="text-slate-500">${k}:</span> ${v}</div>`;
+          if (k !== 'title' && k !== 'name') {
+            html += `<div><span class="text-slate-500">${escapeHtml(k)}:</span> ${escapeHtml(Array.isArray(v) ? v.join(', ') : v)}</div>`;
+          }
         }
       }
-      html += `<button onclick="exploreFromNode('${node.id}')" class="mt-2 w-full bg-indigo-600 hover:bg-indigo-500 text-white rounded py-1.5 text-[11px] font-semibold transition">Center Graph On This Node</button>`;
+      html += `<button type="button" id="center-node-btn" class="mt-2 w-full bg-indigo-600 hover:bg-indigo-500 text-white rounded py-1.5 text-[11px] font-semibold transition">Center Graph On This Node</button>`;
       html += `</div>`;
       container.innerHTML = html;
+      const centerBtn = document.getElementById('center-node-btn');
+      if (centerBtn) {
+        centerBtn.addEventListener('click', () => exploreFromNode(node.id));
+      }
     }
 
     function exploreFromNode(nodeId) {
@@ -483,6 +503,9 @@
 
         const res = await fetch(endpoint);
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
         if (data.nodes && data.edges) {
           renderGraph(data.nodes, data.edges);
         } else if (data.clusters) {
@@ -530,6 +553,9 @@
       try {
         const res = await fetch(`/search/${mode}?q=${encodeURIComponent(q)}&limit=10`);
         const papers = await res.json();
+        if (!res.ok) {
+          throw new Error(papers.detail || `HTTP ${res.status}`);
+        }
         if (!papers || papers.length === 0) {
           container.innerHTML = '<p class="text-xs text-slate-400">No matching papers found.</p>';
           return;
@@ -538,21 +564,28 @@
         container.innerHTML = papers.map(p => `
           <div class="p-4 bg-slate-900 border border-slate-800 rounded-xl space-y-2 hover:border-slate-700 transition">
             <div class="flex items-start justify-between gap-4">
-              <h3 class="text-sm font-bold text-indigo-400">${p.title}</h3>
+              <h3 class="text-sm font-bold text-indigo-400">${escapeHtml(p.title)}</h3>
               <div class="flex items-center gap-2">
-                ${p.score !== undefined ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-indigo-950 text-indigo-300 border border-indigo-800">Score: ${p.score.toFixed(3)}</span>` : ''}
-                <span class="text-xs text-slate-400">${p.year || ''}</span>
+                ${p.score !== undefined ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-indigo-950 text-indigo-300 border border-indigo-800">Score: ${Number(p.score).toFixed(3)}</span>` : ''}
+                <span class="text-xs text-slate-400">${escapeHtml(p.year || '')}</span>
               </div>
             </div>
-            <p class="text-xs text-slate-300 line-clamp-2 leading-relaxed">${p.abstract || 'No abstract available.'}</p>
+            <p class="text-xs text-slate-300 line-clamp-2 leading-relaxed">${escapeHtml(p.abstract || 'No abstract available.')}</p>
             <div class="flex items-center justify-between text-xs pt-2 border-t border-slate-800/60">
-              <span class="text-slate-500 font-mono">ID: ${p.id}</span>
-              <button onclick="document.getElementById('graph-target-id').value = '${p.id}'; switchTab('graph'); loadGraphData();" class="text-indigo-400 hover:text-indigo-300 text-xs font-medium">Explore Citations &rarr;</button>
+              <span class="text-slate-500 font-mono">ID: ${escapeHtml(p.id)}</span>
+              <button type="button" data-paper-id="${escapeHtml(p.id)}" class="explore-paper-btn text-indigo-400 hover:text-indigo-300 text-xs font-medium">Explore Citations &rarr;</button>
             </div>
           </div>
         `).join('');
+        container.querySelectorAll('.explore-paper-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            document.getElementById('graph-target-id').value = btn.getAttribute('data-paper-id');
+            switchTab('graph');
+            loadGraphData();
+          });
+        });
       } catch (e) {
-        container.innerHTML = `<p class="text-xs text-rose-400">Search failed: ${e.message}</p>`;
+        container.innerHTML = `<p class="text-xs text-rose-400">Search failed: ${escapeHtml(e.message)}</p>`;
       }
     }
 
@@ -582,9 +615,12 @@
           body: JSON.stringify(payload)
         });
         const data = await res.json();
-        respBox.innerHTML = `✓ Paper Ingested Successfully!\nID: ${data.id}\nMongoDB: Saved\nQdrant Vector Synced: ${data.sync_status?.qdrant_synced}\nNeo4j Node/Edges Synced: ${data.sync_status?.neo4j_synced}`;
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        respBox.textContent = `✓ Paper Ingested Successfully!\nID: ${data.id}\nMongoDB: Saved\nQdrant Vector Synced: ${data.sync_status?.qdrant_synced}\nNeo4j Node/Edges Synced: ${data.sync_status?.neo4j_synced}`;
       } catch (err) {
-        respBox.innerHTML = `✗ Ingestion Error: ${err.message}`;
+        respBox.textContent = `✗ Ingestion Error: ${err.message}`;
       }
     }
 
@@ -607,15 +643,18 @@
           body: JSON.stringify({ question: q })
         });
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
         ansEl.textContent = data.answer || 'No answer generated.';
         if (data.sources && data.sources.length > 0) {
           srcEl.innerHTML = data.sources.map(s => `
             <div class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between">
               <div>
-                <span class="font-medium text-slate-200">${s.title}</span>
-                <span class="text-slate-500 ml-2">(${s.year || 'N/A'})</span>
+                <span class="font-medium text-slate-200">${escapeHtml(s.title)}</span>
+                <span class="text-slate-500 ml-2">(${escapeHtml(s.year || 'N/A')})</span>
               </div>
-              <span class="font-mono text-indigo-400">Score: ${s.score ? s.score.toFixed(3) : 'N/A'}</span>
+              <span class="font-mono text-indigo-400">Score: ${s.score ? Number(s.score).toFixed(3) : 'N/A'}</span>
             </div>
           `).join('');
         } else {
@@ -623,6 +662,43 @@
         }
       } catch (e) {
         ansEl.textContent = `Error: ${e.message}`;
+      }
+    }
+
+    // Recommendations & Trending
+    async function loadRecommendations() {
+      const userId = document.getElementById('rec-user-id').value.trim();
+      const container = document.getElementById('recommendations-container');
+      container.innerHTML = '<p class="text-xs text-slate-400">Loading...</p>';
+
+      try {
+        const endpoint = userId
+          ? `/recommendations/${encodeURIComponent(userId)}?limit=10`
+          : '/recommendations/trending?limit=10';
+        const res = await fetch(endpoint);
+        const papers = await res.json();
+        if (!res.ok) {
+          throw new Error(papers.detail || `HTTP ${res.status}`);
+        }
+        if (!papers || papers.length === 0) {
+          container.innerHTML = '<p class="text-xs text-slate-400">No recommendations or trending papers found.</p>';
+          return;
+        }
+        container.innerHTML = papers.map(p => `
+          <div class="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-1.5">
+            <div class="flex items-start justify-between gap-4">
+              <h3 class="text-sm font-semibold text-indigo-400">${escapeHtml(p.title)}</h3>
+              <span class="text-xs text-slate-400">${escapeHtml(p.year || '')}</span>
+            </div>
+            <p class="text-xs text-slate-300 line-clamp-2">${escapeHtml(p.abstract || 'No abstract available.')}</p>
+            <div class="text-[11px] text-slate-500 flex items-center gap-3 pt-1">
+              <span>Citations: ${escapeHtml(p.citation_count ?? 0)}</span>
+              ${p.recommendation_score !== undefined ? `<span>Score: ${Number(p.recommendation_score).toFixed(3)}</span>` : ''}
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        container.innerHTML = `<p class="text-xs text-rose-400">Failed to load recommendations: ${escapeHtml(e.message)}</p>`;
       }
     }
 
@@ -648,6 +724,9 @@
       try {
         const res = await fetch('/papers/sync/batch', { method: 'POST' });
         const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
         box.textContent = `Sync Complete: Processed ${data.processed} | Qdrant fixed: ${data.qdrant_fixed} | Neo4j fixed: ${data.neo4j_fixed}`;
         loadSyncStats();
       } catch (e) {

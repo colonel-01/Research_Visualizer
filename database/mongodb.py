@@ -23,6 +23,7 @@ from config import settings
 # ── Module-level singletons ───────────────────────────────────────────────────
 _client: Optional[MongoClient] = None
 _database: Optional[Database] = None
+_indexes_ensured: bool = False
 
 
 def get_client() -> MongoClient:
@@ -55,15 +56,16 @@ def get_client() -> MongoClient:
 
 def get_db() -> Database:
     """Return the application database."""
-    global _database
+    global _database, _indexes_ensured
     if _database is None:
         client = get_client()
         _database = client[settings.mongodb_db_name]
-        _ensure_indexes(_database)
+    if not _indexes_ensured:
+        _indexes_ensured = _ensure_indexes(_database)
     return _database
 
 
-def _ensure_indexes(db: Database) -> None:
+def _ensure_indexes(db: Database) -> bool:
     """Create basic indexes needed by the application."""
     try:
         # Papers
@@ -97,8 +99,10 @@ def _ensure_indexes(db: Database) -> None:
         db.user_interests.create_index([("user_id", 1), ("score", -1)])
 
         logger.info("MongoDB indexes ensured for all 9 collections.")
+        return True
     except Exception as exc:
         logger.warning(f"Could not ensure MongoDB indexes: {exc}")
+        return False
 
 
 def ping_mongodb() -> bool:
@@ -117,7 +121,7 @@ def ping_mongodb() -> bool:
 
 def close_mongodb() -> None:
     """Close the MongoDB connection gracefully."""
-    global _client, _database
+    global _client, _database, _indexes_ensured
     if _client is not None:
         try:
             _client.close()
@@ -127,3 +131,4 @@ def close_mongodb() -> None:
         finally:
             _client = None
             _database = None
+            _indexes_ensured = False

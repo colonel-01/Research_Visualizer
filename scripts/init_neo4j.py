@@ -35,13 +35,8 @@ INDEXES = [
     "CREATE INDEX paper_year_index IF NOT EXISTS FOR (p:Paper) ON (p.year)",
     "CREATE INDEX paper_doi_index IF NOT EXISTS FOR (p:Paper) ON (p.doi)",
     "CREATE INDEX paper_arxiv_index IF NOT EXISTS FOR (p:Paper) ON (p.arxiv_id)",
-    "CREATE INDEX paper_openalex_index IF NOT EXISTS FOR (p:Paper) ON (p.openalex_id)",
     "CREATE INDEX paper_citations_index IF NOT EXISTS FOR (p:Paper) ON (p.citation_count)",
     "CREATE INDEX author_name_index IF NOT EXISTS FOR (a:Author) ON (a.name)",
-    "CREATE INDEX topic_name_index IF NOT EXISTS FOR (t:Topic) ON (t.name)",
-    "CREATE INDEX institution_name_index IF NOT EXISTS FOR (i:Institution) ON (i.name)",
-    "CREATE INDEX dataset_name_index IF NOT EXISTS FOR (d:Dataset) ON (d.name)",
-    "CREATE INDEX methodology_name_index IF NOT EXISTS FOR (m:Methodology) ON (m.name)",
 ]
 
 

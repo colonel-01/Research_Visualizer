@@ -44,7 +44,12 @@ from database.repositories.paper_repository import (
     update_sync_status,
 )
 from models.paper import Paper, PaperCreate
-from services.embedding_service import build_paper_text, generate_embedding
+from services.embedding_service import (
+    build_paper_text,
+    chunk_text,
+    generate_batch_embeddings,
+    generate_embedding,
+)
 
 
 # ── Retry decorator helpers ───────────────────────────────────────────────────
@@ -70,18 +75,23 @@ def _neo4j_retry(fn):
 
 # ── Step 2: Qdrant upsert ─────────────────────────────────────────────────────
 
-def _upsert_to_qdrant(paper: Paper) -> bool:
+def _upsert_to_qdrant(paper: Paper, embedding: Optional[List[float]] = None) -> bool:
     """
-    Generate embedding and upsert the paper vector into Qdrant.
-    Returns True on success.
+    Generate embedding and upsert the paper vector (plus full-text chunks if present)
+    into Qdrant. Returns True on success.
     """
     @_qdrant_retry
     def _do_upsert():
-        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client
+        from database.qdrant import (
+            PAPER_CHUNKS_COLLECTION,
+            PAPERS_COLLECTION,
+            ensure_chunks_collection,
+            get_qdrant_client,
+        )
         from qdrant_client.models import PointStruct
 
         text = build_paper_text(paper.title, paper.abstract, paper.full_text)
-        embedding = generate_embedding(text)
+        vector = embedding if embedding is not None else generate_embedding(text)
 
         client = get_qdrant_client()
         # Use a deterministic integer ID derived from MongoDB _id
@@ -100,9 +110,39 @@ def _upsert_to_qdrant(paper: Paper) -> bool:
 
         client.upsert(
             collection_name=PAPERS_COLLECTION,
-            points=[PointStruct(id=point_id, vector=embedding, payload=payload)],
+            points=[PointStruct(id=point_id, vector=vector, payload=payload)],
         )
         logger.info(f"Paper {paper.id} upserted to Qdrant (point_id={point_id}).")
+
+        # Also store chunked full-text embeddings when full_text is available
+        if paper.full_text and paper.full_text.strip():
+            chunks = chunk_text(paper.full_text, chunk_size=200, overlap=40)
+            if chunks:
+                ensure_chunks_collection()
+                chunk_vectors = generate_batch_embeddings(chunks)
+                chunk_points = []
+                base_id = int(str(paper.id)[:12], 16) % (2**48)
+                for idx, (chunk_str, chunk_vec) in enumerate(zip(chunks, chunk_vectors)):
+                    chunk_point_id = (base_id * 10000 + idx) % (2**63)
+                    chunk_points.append(
+                        PointStruct(
+                            id=chunk_point_id,
+                            vector=chunk_vec,
+                            payload={
+                                "paper_id": str(paper.id),
+                                "title": paper.title,
+                                "chunk_index": idx,
+                                "chunk_text": chunk_str,
+                            },
+                        )
+                    )
+                client.upsert(
+                    collection_name=PAPER_CHUNKS_COLLECTION,
+                    points=chunk_points,
+                )
+                logger.info(
+                    f"Upserted {len(chunk_points)} full-text chunks for paper {paper.id}."
+                )
 
     try:
         _do_upsert()
@@ -112,18 +152,24 @@ def _upsert_to_qdrant(paper: Paper) -> bool:
         return False
 
 
-def _find_graph_similarity_candidates(paper: Paper) -> Optional[List[Dict[str, Any]]]:
+def _find_graph_similarity_candidates(
+    paper: Paper,
+    vector: Optional[List[float]] = None,
+) -> Optional[List[Dict[str, Any]]]:
     """Return persisted-paper neighbors above the configured cosine cutoff."""
     try:
-        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client
+        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client, search_qdrant
         from services.embedding_service import generate_embedding
 
-        vector = generate_embedding(
-            build_paper_text(paper.title, paper.abstract, paper.full_text)
-        )
-        hits = get_qdrant_client().search(
+        query_vec = vector
+        if query_vec is None:
+            query_vec = generate_embedding(
+                build_paper_text(paper.title, paper.abstract, paper.full_text)
+            )
+        hits = search_qdrant(
+            client=get_qdrant_client(),
             collection_name=PAPERS_COLLECTION,
-            query_vector=vector,
+            query_vector=query_vec,
             limit=settings.graph_similarity_max_neighbors + 1,
             with_payload=True,
         )
@@ -158,7 +204,7 @@ def _author_graph_key(author_id: str, author: Any) -> str:
 
 # ── Step 3 & 4: Neo4j ────────────────────────────────────────────────────────
 
-def _upsert_to_neo4j(paper: Paper) -> bool:
+def _upsert_to_neo4j(paper: Paper, vector: Optional[List[float]] = None) -> bool:
     """
     Create/merge the Paper node and its relationships in Neo4j.
     Returns True on success.
@@ -168,7 +214,7 @@ def _upsert_to_neo4j(paper: Paper) -> bool:
         from database.neo4j import get_neo4j_session
         from database.repositories.author_repository import get_author_by_id
 
-        similarity_candidates = _find_graph_similarity_candidates(paper)
+        similarity_candidates = _find_graph_similarity_candidates(paper, vector=vector)
         with get_neo4j_session() as session:
             session.run(
                 """
@@ -350,6 +396,84 @@ def _upsert_to_neo4j(paper: Paper) -> bool:
         return False
 
 
+def delete_paper_from_neo4j(paper_id: str) -> bool:
+    """Detach and delete a Paper node from Neo4j."""
+    try:
+        from database.neo4j import get_neo4j_session
+
+        with get_neo4j_session() as session:
+            session.run(
+                "MATCH (p:Paper {paper_id: $paper_id}) DETACH DELETE p",
+                paper_id=paper_id,
+            )
+        return True
+    except Exception as exc:
+        logger.warning(f"Could not remove paper {paper_id} from Neo4j: {exc}")
+        return False
+
+
+def delete_paper_from_qdrant(paper_id: str) -> bool:
+    """Remove paper and chunk vectors from Qdrant (best-effort)."""
+    try:
+        from database.qdrant import PAPER_CHUNKS_COLLECTION, PAPERS_COLLECTION, get_qdrant_client
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        client = get_qdrant_client()
+        point_id = int(paper_id[:16], 16) % (2**63)
+        client.delete(collection_name=PAPERS_COLLECTION, points_selector=[point_id])
+        try:
+            existing = [c.name for c in client.get_collections().collections]
+            if PAPER_CHUNKS_COLLECTION in existing:
+                client.delete(
+                    collection_name=PAPER_CHUNKS_COLLECTION,
+                    points_selector=Filter(
+                        must=[FieldCondition(key="paper_id", match=MatchValue(value=paper_id))]
+                    ),
+                )
+        except Exception:
+            pass
+        return True
+    except Exception as exc:
+        logger.warning(f"Could not remove paper {paper_id} from Qdrant: {exc}")
+        return False
+
+
+def _sync_topics_and_authors_metadata(paper: Paper) -> None:
+    """Best-effort creation of topic docs and paper count synchronization."""
+    try:
+        from database.repositories.author_repository import update_paper_count as update_author_count
+        from database.repositories.topic_repository import get_or_create_topic, update_paper_count
+
+        for topic_name in dict.fromkeys(paper.topics):
+            cleaned = " ".join(topic_name.split())
+            if cleaned:
+                topic = get_or_create_topic(cleaned)
+                update_paper_count(str(topic.id), delta=1)
+        for author_id in dict.fromkeys(paper.authors):
+            update_author_count(author_id, delta=1)
+    except Exception as exc:
+        logger.debug(f"Metadata count sync skipped for paper {paper.id}: {exc}")
+
+
+def sync_paper_downstream(paper: Paper) -> Paper:
+    """Run Qdrant and Neo4j sync for an existing MongoDB paper."""
+    vector: Optional[List[float]] = None
+    try:
+        text = build_paper_text(paper.title, paper.abstract, paper.full_text)
+        vector = generate_embedding(text)
+    except Exception as exc:
+        logger.warning(f"Embedding generation failed for paper {paper.id}: {exc}")
+
+    qdrant_ok = _upsert_to_qdrant(paper, embedding=vector)
+    update_sync_status(str(paper.id), "qdrant", qdrant_ok)
+
+    neo4j_ok = _upsert_to_neo4j(paper, vector=vector)
+    update_sync_status(str(paper.id), "neo4j", neo4j_ok)
+
+    refreshed = get_paper_by_id(str(paper.id))
+    return refreshed or paper
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def ingest_paper(paper_create: PaperCreate) -> Paper:
@@ -374,18 +498,10 @@ def ingest_paper(paper_create: PaperCreate) -> Paper:
     else:
         paper = create_paper(paper_create)
         logger.info(f"Paper stored in MongoDB: {paper.id}")
+        _sync_topics_and_authors_metadata(paper)
 
-    # ── Step 2: Qdrant embedding ──────────────────────────────────────────────
-    qdrant_ok = _upsert_to_qdrant(paper)
-    update_sync_status(str(paper.id), "qdrant", qdrant_ok)
-
-    # ── Steps 3 & 4: Neo4j graph ──────────────────────────────────────────────
-    neo4j_ok = _upsert_to_neo4j(paper)
-    update_sync_status(str(paper.id), "neo4j", neo4j_ok)
-
-    # ── Step 5: return fresh paper with updated sync_status ───────────────────
-    refreshed = get_paper_by_id(str(paper.id))
-    return refreshed or paper
+    # ── Steps 2–5: Qdrant, Neo4j, and sync_status ─────────────────────────────
+    return sync_paper_downstream(paper)
 
 
 def ingest_papers_batch(papers: List[PaperCreate]) -> List[Paper]:

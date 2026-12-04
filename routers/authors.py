@@ -32,7 +32,9 @@ def create_author_endpoint(author: AuthorCreate):
         return AuthorResponse.from_author(created)
     except Exception as exc:
         logger.error(f"Error creating author: {exc}")
-        raise HTTPException(status_code=400, detail=str(exc))
+        if "duplicate" in str(exc).lower():
+            raise HTTPException(status_code=409, detail="Author with this identifier already exists")
+        raise HTTPException(status_code=500, detail="Failed to create author")
 
 
 @router.get("/", response_model=List[AuthorResponse])

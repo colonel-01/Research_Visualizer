@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from services.rag_service import answer_question, compare_papers, summarize_paper
+from services.rag_service import LLMServiceError, answer_question, compare_papers, summarize_paper
 
 router = APIRouter(prefix="/rag", tags=["RAG"])
 
@@ -36,18 +36,26 @@ def ask_endpoint(body: AskRequest):
     """
     if not body.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty")
-    return answer_question(
-        body.question,
-        paper_ids=body.paper_ids,
-        user_id=body.user_id,
-    )
+    try:
+        return answer_question(
+            body.question,
+            paper_ids=body.paper_ids,
+            user_id=body.user_id,
+        )
+    except LLMServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @router.post("/summarize")
 def summarize_endpoint(body: SummarizeRequest):
     """Generate a concise summary of a research paper using the LLM."""
-    summary = summarize_paper(body.paper_id)
-    return {"paper_id": body.paper_id, "summary": summary}
+    try:
+        summary = summarize_paper(body.paper_id)
+        return {"paper_id": body.paper_id, "summary": summary}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except LLMServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @router.post("/compare")
@@ -55,5 +63,12 @@ def compare_endpoint(body: CompareRequest):
     """Compare multiple papers across methodology, results, and conclusions."""
     if len(body.paper_ids) < 2:
         raise HTTPException(status_code=400, detail="At least 2 paper IDs are required")
-    comparison = compare_papers(body.paper_ids)
-    return {"paper_ids": body.paper_ids, "comparison": comparison}
+    try:
+        comparison = compare_papers(body.paper_ids)
+        return {"paper_ids": body.paper_ids, "comparison": comparison}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except LLMServiceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))

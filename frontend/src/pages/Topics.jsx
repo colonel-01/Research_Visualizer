@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { listTopics, getTopic } from '../api/topics'
+import { getTopic, listTopics } from '../api/topics'
 import { listPapers } from '../api/papers'
 import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
 
@@ -13,16 +13,34 @@ export default function Topics() {
 
   useEffect(() => {
     let active = true
-    listTopics({ limit: 50 }).then((data) => active && setTopics(data)).catch((err) => active && setError(err)).finally(() => active && setLoading(false))
-    return () => { active = false }
+    listTopics({ limit: 50 })
+      .then((data) => {
+        if (active) setTopics(data)
+      })
+      .catch((err) => {
+        if (active) setError(err)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
   const selectTopic = async (topic) => {
-    setSelected(topic); setPapers([])
+    setSelected(topic)
+    setPapers([])
     try {
-      const [detail, paperData] = await Promise.all([getTopic(topic.id), listPapers({ topic: topic.name, limit: 20 })])
-      setSelected(detail); setPapers(paperData)
-    } catch (err) { setError(err) }
+      const [detail, paperData] = await Promise.all([
+        getTopic(topic.id),
+        listPapers({ topic: topic.name, limit: 20 }),
+      ])
+      setSelected(detail)
+      setPapers(paperData)
+    } catch (err) {
+      setError(err)
+    }
   }
 
   if (loading) return <LoadingState />
@@ -30,10 +48,61 @@ export default function Topics() {
 
   return (
     <div className="space-y-5">
-      <div><h1 className="text-2xl font-bold">Topics</h1><p className="mt-1 text-sm text-slate-500">Browse actual topic metadata and associated papers.</p></div>
+      <div>
+        <h1 className="text-2xl font-bold">Topics</h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Browse actual topic metadata and associated papers.
+        </p>
+      </div>
       <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <div className="space-y-2">{topics.length ? topics.map((topic) => <button key={topic.id} type="button" onClick={() => selectTopic(topic)} className={`w-full rounded-lg border p-3 text-left ${selected?.id === topic.id ? 'border-indigo-300 bg-indigo-50' : 'border-slate-200 bg-white'}`}><p className="font-semibold">{topic.name}</p><p className="mt-1 text-xs text-slate-500">{topic.paper_count} papers</p></button>) : <EmptyState title="No topics" />}</div>
-        <section className="rounded-xl border border-slate-200 bg-white p-5">{selected ? <><h2 className="text-lg font-semibold">{selected.name}</h2>{selected.description && <p className="mt-2 text-sm text-slate-600">{selected.description}</p>}<h3 className="mt-5 text-sm font-semibold">Associated papers</h3>{papers.length ? <div className="mt-3 space-y-2">{papers.map((paper) => <Link key={paper.id} to={`/papers/${paper.id}`} className="block rounded-lg border border-slate-100 p-3 text-sm font-medium text-slate-800 hover:border-indigo-200">{paper.title}</Link>)}</div> : <p className="mt-2 text-sm text-slate-500">No associated papers returned.</p>}</> : <EmptyState title="Select a topic" />}</section>
+        <div className="space-y-2">
+          {topics.length ? (
+            topics.map((topic) => (
+              <button
+                key={topic.id}
+                type="button"
+                onClick={() => selectTopic(topic)}
+                className={`w-full rounded-lg border p-3 text-left ${selected?.id === topic.id
+                    ? 'border-indigo-300 bg-indigo-50'
+                    : 'border-slate-200 bg-white'
+                  }`}
+              >
+                <p className="font-semibold">{topic.name}</p>
+                <p className="mt-1 text-xs text-slate-500">{topic.paper_count} papers</p>
+              </button>
+            ))
+          ) : (
+            <EmptyState title="No topics" />
+          )}
+        </div>
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          {selected ? (
+            <>
+              <h2 className="text-lg font-semibold">{selected.name}</h2>
+              {selected.description && (
+                <p className="mt-2 text-sm text-slate-600">{selected.description}</p>
+              )}
+              <h3 className="mt-5 text-sm font-semibold">Associated papers</h3>
+              {papers.length ? (
+                <div className="mt-3 space-y-2">
+                  {papers.map((paper) => (
+                    <Link
+                      key={paper.id}
+                      to={`/papers/${paper.id}`}
+                      className="block rounded-lg border border-slate-100 p-3 text-sm font-medium text-slate-800 hover:border-indigo-200"
+                    >
+                      {paper.title}
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-2 text-sm text-slate-500">No associated papers returned.</p>
+              )}
+            </>
+          ) : (
+            <EmptyState title="Select a topic" />
+          )}
+        </section>
       </div>
     </div>
   )

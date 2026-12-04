@@ -29,7 +29,7 @@ def create_bookmark_endpoint(bookmark: BookmarkCreate):
         return BookmarkResponse.from_bookmark(created)
     except Exception as exc:
         logger.error(f"Error creating bookmark: {exc}")
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=500, detail="Failed to create bookmark")
 
 
 @router.get("/user/{user_id}", response_model=List[BookmarkResponse])

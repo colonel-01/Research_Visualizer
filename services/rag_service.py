@@ -13,18 +13,24 @@ from database.repositories.paper_repository import get_paper_by_id, get_papers_b
 from services.embedding_service import generate_embedding
 
 
+class LLMServiceError(RuntimeError):
+    """Raised when Groq LLM is unconfigured or fails."""
+
+
 def _get_groq_client():
     """Return a Groq client (lazy import to avoid mandatory dependency)."""
+    if not settings.groq_api_key:
+        raise LLMServiceError("GROQ_API_KEY is not configured.")
     from groq import Groq
 
     return Groq(api_key=settings.groq_api_key)
 
 
-def _groq_chat(messages: List[dict], model: str = "llama3-8b-8192") -> str:
+def _groq_chat(messages: List[dict], model: Optional[str] = None) -> str:
     """Call Groq chat completion and return the assistant message text."""
     client = _get_groq_client()
     response = client.chat.completions.create(
-        model=model,
+        model=model or settings.groq_model,
         messages=messages,
         max_tokens=2048,
         temperature=0.2,
@@ -36,11 +42,16 @@ def _retrieve_context_from_qdrant(
     query: str, paper_ids: Optional[List[str]] = None, limit: int = 5
 ) -> List[dict]:
     """
-    Retrieve the most relevant paper snippets from Qdrant.
-    If paper_ids are provided, restrict the search to those papers.
+    Retrieve the most relevant paper chunks (if available) and paper vectors
+    from Qdrant. If paper_ids are provided, restrict the search to those papers.
     """
     try:
-        from database.qdrant import PAPERS_COLLECTION, get_qdrant_client, search_qdrant
+        from database.qdrant import (
+            PAPER_CHUNKS_COLLECTION,
+            PAPERS_COLLECTION,
+            get_qdrant_client,
+            search_qdrant,
+        )
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
         embedding = generate_embedding(query)
@@ -55,23 +66,60 @@ def _retrieve_context_from_qdrant(
                 ]
             )
 
-        hits = search_qdrant(
-            client=client,
-            collection_name=PAPERS_COLLECTION,
-            query_vector=embedding,
-            limit=limit,
-            query_filter=qdrant_filter,
-            with_payload=True,
-        )
-        return [
-            {
-                "paper_id": h.payload.get("paper_id", ""),
-                "title": h.payload.get("title", ""),
-                "score": h.score,
-            }
-            for h in hits
-            if h.payload
-        ]
+        results: List[dict] = []
+        seen_papers: set[str] = set()
+        existing_collections = [c.name for c in client.get_collections().collections]
+
+        # Prefer chunk-level passages when full-text chunks are indexed
+        if PAPER_CHUNKS_COLLECTION in existing_collections:
+            chunk_hits = search_qdrant(
+                client=client,
+                collection_name=PAPER_CHUNKS_COLLECTION,
+                query_vector=embedding,
+                limit=limit * 2,
+                query_filter=qdrant_filter,
+                with_payload=True,
+            )
+            for h in chunk_hits:
+                if not h.payload:
+                    continue
+                pid = h.payload.get("paper_id", "")
+                if pid:
+                    seen_papers.add(pid)
+                results.append(
+                    {
+                        "paper_id": pid,
+                        "title": h.payload.get("title", ""),
+                        "chunk_text": h.payload.get("chunk_text", ""),
+                        "score": h.score,
+                    }
+                )
+
+        if len(results) < limit and PAPERS_COLLECTION in existing_collections:
+            hits = search_qdrant(
+                client=client,
+                collection_name=PAPERS_COLLECTION,
+                query_vector=embedding,
+                limit=limit,
+                query_filter=qdrant_filter,
+                with_payload=True,
+            )
+            for h in hits:
+                if not h.payload:
+                    continue
+                pid = h.payload.get("paper_id", "")
+                if pid and pid not in seen_papers:
+                    seen_papers.add(pid)
+                    results.append(
+                        {
+                            "paper_id": pid,
+                            "title": h.payload.get("title", ""),
+                            "chunk_text": "",
+                            "score": h.score,
+                        }
+                    )
+
+        return results[:limit]
     except Exception as exc:
         logger.warning(f"Qdrant retrieval failed: {exc}")
         return []
@@ -99,23 +147,28 @@ def answer_question(
     # Build context string
     context_parts: List[str] = []
     sources: List[dict] = []
+    seen_source_ids: set[str] = set()
     for r in retrieved:
         pid = r["paper_id"]
         paper = paper_map.get(pid)
         if paper:
             snippet = f"Title: {paper.title}\n"
             if paper.abstract:
-                snippet += f"Abstract: {paper.abstract[:500]}\n"
+                snippet += f"Abstract: {paper.abstract[:800]}\n"
+            if r.get("chunk_text"):
+                snippet += f"Relevant Passage: {r['chunk_text']}\n"
             context_parts.append(snippet)
-            sources.append(
-                {
-                    "paper_id": pid,
-                    "title": paper.title,
-                    "year": paper.year,
-                    "doi": paper.doi,
-                    "score": r["score"],
-                }
-            )
+            if pid not in seen_source_ids:
+                seen_source_ids.add(pid)
+                sources.append(
+                    {
+                        "paper_id": pid,
+                        "title": paper.title,
+                        "year": paper.year,
+                        "doi": paper.doi,
+                        "score": r["score"],
+                    }
+                )
 
     context = "\n\n---\n\n".join(context_parts) if context_parts else "No relevant papers found."
 
@@ -134,9 +187,11 @@ def answer_question(
                 {"role": "user", "content": user_prompt},
             ]
         )
+    except LLMServiceError:
+        raise
     except Exception as exc:
         logger.error(f"Groq API call failed in answer_question: {exc}")
-        answer = f"Error calling LLM: {exc}"
+        raise LLMServiceError("Failed to generate answer from LLM service.") from exc
 
     return {"question": question, "answer": answer, "sources": sources}
 
@@ -145,11 +200,13 @@ def summarize_paper(paper_id: str) -> str:
     """Retrieve a paper from MongoDB and ask Groq to summarise it."""
     paper = get_paper_by_id(paper_id)
     if not paper:
-        return f"Paper {paper_id} not found."
+        raise LookupError(f"Paper {paper_id} not found.")
 
     content = f"Title: {paper.title}\n"
     if paper.abstract:
         content += f"Abstract: {paper.abstract}\n"
+    if paper.full_text:
+        content += f"Excerpt: {paper.full_text[:4000]}\n"
     if paper.methodology:
         content += f"Methodology: {paper.methodology}\n"
     if paper.datasets:
@@ -166,25 +223,29 @@ def summarize_paper(paper_id: str) -> str:
                 {"role": "user", "content": content},
             ]
         )
+    except LLMServiceError:
+        raise
     except Exception as exc:
         logger.error(f"Groq API call failed in summarize_paper: {exc}")
-        return f"Error generating summary: {exc}"
+        raise LLMServiceError("Failed to generate summary from LLM service.") from exc
 
 
 def compare_papers(paper_ids: List[str]) -> str:
     """Compare multiple papers using Groq."""
     if len(paper_ids) < 2:
-        return "At least 2 papers are required for comparison."
+        raise ValueError("At least 2 papers are required for comparison.")
 
     papers = get_papers_by_ids(paper_ids)
     if not papers:
-        return "No papers found with the provided IDs."
+        raise LookupError("No papers found with the provided IDs.")
 
     paper_texts: List[str] = []
     for paper in papers:
         text = f"### {paper.title} ({paper.year or 'N/A'})\n"
         if paper.abstract:
-            text += f"Abstract: {paper.abstract[:400]}\n"
+            text += f"Abstract: {paper.abstract[:600]}\n"
+        if paper.full_text:
+            text += f"Excerpt: {paper.full_text[:1500]}\n"
         if paper.methodology:
             text += f"Methodology: {paper.methodology}\n"
         paper_texts.append(text)
@@ -202,6 +263,8 @@ def compare_papers(paper_ids: List[str]) -> str:
                 {"role": "user", "content": content},
             ]
         )
+    except LLMServiceError:
+        raise
     except Exception as exc:
         logger.error(f"Groq API call failed in compare_papers: {exc}")
-        return f"Error generating comparison: {exc}"
+        raise LLMServiceError("Failed to generate comparison from LLM service.") from exc

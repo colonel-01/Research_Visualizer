@@ -11,8 +11,6 @@ try:
     from pydantic import BaseModel, Field
 except ImportError:
     from models.common import BaseModel, Field  # type: ignore
-    EmailStr = str
-    HttpUrl = str
 
 from models.common import BaseDocument, utcnow
 
