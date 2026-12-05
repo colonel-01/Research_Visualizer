@@ -133,8 +133,9 @@ def migrate_qdrant_embeddings(batch_size: int = 50, force: bool = False):
         pid = str(doc["_id"])
         title = doc.get("title", "")
         abstract = doc.get("abstract", "")
+        full_text = doc.get("full_text")
 
-        text = build_paper_text(title, abstract)
+        text = build_paper_text(title, abstract, full_text)
         vector = generate_embedding(text)
 
         point_id = int(pid[:16], 16) % (2**63)

@@ -5,6 +5,7 @@ services/recommendation_service.py — Paper recommendations for users.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import Any, Dict, List, Optional
 
 from utils.logger import logger
@@ -47,34 +48,24 @@ def _get_user_profile_embedding(user_id: str) -> Optional[List[float]]:
         repeats = max(1, min(int(interest.score), 3))
         texts.extend([interest.topic] * repeats)
 
-    # Enrich with bookmarked papers (very high intent)
+    # Enrich with bookmarked papers (very high intent) via batch lookup
     from database.repositories.bookmark_repository import list_user_bookmarks
     bookmarks = list_user_bookmarks(user_id, limit=10)
-    db = get_db()
-    for bm in bookmarks:
-        from bson import ObjectId
-        if ObjectId.is_valid(bm.paper_id):
-            bdoc = db.papers.find_one({"_id": ObjectId(bm.paper_id)}, {"title": 1})
-            if bdoc and bdoc.get("title"):
-                texts.append(bdoc["title"])
+    bookmark_papers = get_papers_by_ids([bm.paper_id for bm in bookmarks if bm.paper_id])
+    for bp in bookmark_papers:
+        if bp.title:
+            texts.append(bp.title)
 
-    # Fetch last 10 read papers to enrich the profile
+    # Fetch last 10 read papers via batch lookup to enrich the profile
     history = get_reading_history(user_id, limit=10)
-    db = get_db()
-    for entry in history:
-        pid = entry.get("paper_id")
-        if pid:
-            from bson import ObjectId
-
-            if ObjectId.is_valid(pid):
-                doc = db.papers.find_one(
-                    {"_id": ObjectId(pid)}, {"title": 1, "abstract": 1}
-                )
-                if doc:
-                    combined = doc.get("title", "")
-                    if doc.get("abstract"):
-                        combined += " " + doc["abstract"][:200]
-                    texts.append(combined)
+    history_pids = [entry.get("paper_id") for entry in history if entry.get("paper_id")]
+    history_papers = get_papers_by_ids(history_pids)
+    for hp in history_papers:
+        combined = hp.title or ""
+        if hp.abstract:
+            combined += " " + hp.abstract[:200]
+        if combined.strip():
+            texts.append(combined)
 
     if not texts:
         return None
@@ -140,7 +131,22 @@ def get_recommendations_for_user(user_id: str, limit: int = 10) -> List[Dict[str
     except Exception as exc:
         logger.warning(f"Graph recommendation step failed for user {user_id}: {exc}")
 
-    # ── Exclude already-read papers ───────────────────────────────────────────
+    # ── Apply user feedback & exclude already-read papers ─────────────────────
+    try:
+        db = get_db()
+        feedback_docs = list(db.recommendation_feedback.find({"user_id": user_id}))
+        for fb in feedback_docs:
+            pid = fb.get("paper_id")
+            val = fb.get("feedback")
+            if not pid:
+                continue
+            if val in ("dislike", "not_interested"):
+                recommended_ids.pop(pid, None)
+            elif val in ("like", "save") and pid in recommended_ids:
+                recommended_ids[pid] += 0.25
+    except Exception as exc:
+        logger.warning(f"Could not apply feedback weights: {exc}")
+
     try:
         history_all = get_reading_history(user_id, limit=500)
         read_ids = {e.get("paper_id") for e in history_all if e.get("paper_id")}
@@ -217,7 +223,7 @@ def get_trending_papers(topic: Optional[str] = None, limit: int = 10) -> List[Di
     try:
         query: dict = {}
         if topic:
-            query["topics"] = topic
+            query["topics"] = {"$regex": f"^{re.escape(topic.strip())}$", "$options": "i"}
 
         cursor = (
             db.papers.find(query)

@@ -40,12 +40,14 @@ class TestGraphSimilarity(unittest.TestCase):
     def test_only_candidates_meeting_cosine_threshold_are_selected(
         self, _embedding, mock_get_client
     ):
-        mock_get_client.return_value.search.return_value = [
-            SimpleNamespace(payload={"paper_id": PAPER_ID}, score=1.0),
-            SimpleNamespace(payload={"paper_id": "higher-score"}, score=0.95),
-            SimpleNamespace(payload={"paper_id": "at-threshold"}, score=0.82),
-            SimpleNamespace(payload={"paper_id": "below-threshold"}, score=0.819),
-        ]
+        mock_get_client.return_value.query_points.return_value = SimpleNamespace(
+            points=[
+                SimpleNamespace(payload={"paper_id": PAPER_ID}, score=1.0),
+                SimpleNamespace(payload={"paper_id": "higher-score"}, score=0.95),
+                SimpleNamespace(payload={"paper_id": "at-threshold"}, score=0.82),
+                SimpleNamespace(payload={"paper_id": "below-threshold"}, score=0.819),
+            ]
+        )
         paper = make_paper()
         with patch("services.ingestion_service.settings.graph_similarity_threshold", 0.82), patch(
             "services.ingestion_service.settings.graph_similarity_max_neighbors", 10

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -23,10 +24,25 @@ def _validate_pdf_url(url: str) -> None:
         raise ProviderAPIError("PDF", "Refusing a local PDF URL")
     try:
         address = ipaddress.ip_address(host)
-    except ValueError:
+        if not address.is_global:
+            raise ProviderAPIError("PDF", "Refusing a non-public PDF URL")
         return
-    if not address.is_global:
-        raise ProviderAPIError("PDF", "Refusing a non-public PDF URL")
+    except ValueError:
+        pass
+
+    # Resolve hostname and verify all returned A/AAAA addresses are globally routable
+    try:
+        addr_info = socket.getaddrinfo(host, None)
+    except OSError:
+        return
+    for item in addr_info:
+        ip_str = item[4][0].split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(ip_str)
+            if not resolved_ip.is_global:
+                raise ProviderAPIError("PDF", "Refusing a non-public resolved PDF URL")
+        except ValueError:
+            continue
 
 
 def extract_open_access_pdf_text(url: str, *, is_open_access: bool) -> str | None:
@@ -62,6 +78,13 @@ def extract_open_access_pdf_text(url: str, *, is_open_access: bool) -> str | Non
 
     if response is None:
         raise ProviderAPIError("PDF", "Open-access PDF response was empty")
+    content_length = response.headers.get("Content-Length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_PDF_BYTES:
+                raise ProviderAPIError("PDF", "Open-access PDF exceeds the download size limit")
+        except ValueError:
+            pass
     if len(response.content) > MAX_PDF_BYTES:
         raise ProviderAPIError("PDF", "Open-access PDF exceeds the download size limit")
     if not response.content.startswith(b"%PDF-"):

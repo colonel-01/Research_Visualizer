@@ -35,6 +35,9 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def _doc_to_user(doc: dict) -> User:
     doc["_id"] = str(doc["_id"])
+    # Backwards compatibility for documents written with legacy field name
+    if "password_hash" not in doc and "hashed_password" in doc:
+        doc["password_hash"] = doc["hashed_password"]
     return User.model_validate(doc)
 
 
@@ -45,7 +48,7 @@ def create_user(user: UserCreate) -> User:
     doc = {
         "username": user.username,
         "email": user.email,
-        "hashed_password": _hash_password(user.password),
+        "password_hash": _hash_password(user.password),
         "interests": user.interests,
         "is_active": True,
         "is_superuser": False,
@@ -101,6 +104,9 @@ def update_user(user_id: str, update: UserUpdate) -> Optional[User]:
         return None
     db = get_db()
     update_data = {k: v for k, v in update.model_dump().items() if v is not None}
+    raw_password = update_data.pop("password", None)
+    if raw_password is not None:
+        update_data["password_hash"] = _hash_password(raw_password)
     update_data["updated_at"] = datetime.now(tz=timezone.utc)
     try:
         result = db.users.find_one_and_update(
@@ -148,18 +154,32 @@ def update_interests(user_id: str, topic_ids: List[str]) -> Optional[User]:
         return None
 
 
-def record_reading_history(entry: ReadingHistoryEntry) -> None:
-    """Upsert a reading-history record (update if already visited today)."""
+def list_users(skip: int = 0, limit: int = 50) -> List[User]:
     db = get_db()
-    doc = entry.model_dump()
+    try:
+        cursor = db.users.find().sort("created_at", -1).skip(skip).limit(limit)
+        return [_doc_to_user(doc) for doc in cursor]
+    except PyMongoError as exc:
+        logger.error(f"MongoDB error listing users: {exc}")
+        return []
+
+
+def record_reading_history(user_id: str, entry: ReadingHistoryEntry) -> dict:
+    """Upsert a reading-history record for a user."""
+    db = get_db()
+    doc = {
+        "user_id": user_id,
+        **entry.model_dump(),
+    }
     try:
         db.reading_history.update_one(
-            {"user_id": entry.user_id, "paper_id": entry.paper_id},
+            {"user_id": user_id, "paper_id": entry.paper_id},
             {"$set": doc},
             upsert=True,
         )
     except PyMongoError as exc:
         logger.warning(f"Could not record reading history: {exc}")
+    return doc
 
 
 def get_reading_history(user_id: str, limit: int = 50) -> List[dict]:

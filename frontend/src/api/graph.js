@@ -22,13 +22,22 @@ export const getNeighborhood = (nodeType, nodeKey, maxHops = 1, limit = 100, nod
   }).then((r) => r.data)
 
 export const getCollaborations = (authorId) =>
-  client.get(`/graph/collaborations/${authorId}`).then((r) => r.data)
+  client.get(`/graph/collaborations/${encodeURIComponent(authorId)}`).then((r) => r.data)
 
 export const getClusters = (topic) =>
   client.get('/graph/clusters', { params: { topic } }).then((r) => r.data)
 
 export const getAuthorNetwork = (topic) =>
   client.get('/graph/author-network', { params: { topic } }).then((r) => r.data)
+
+export const getShortestPath = (paperId1, paperId2) =>
+  client.get('/graph/path', { params: { paper_id_1: paperId1, paper_id_2: paperId2 } }).then((r) => r.data)
+
+export const getInfluentialPapers = (topic, limit = 10) =>
+  client.get('/graph/influential', { params: { topic, limit } }).then((r) => r.data)
+
+export const getInfluentialAuthors = (topic, limit = 10) =>
+  client.get('/graph/influential-authors', { params: { topic: topic || undefined, limit } }).then((r) => r.data)
 
 export const getRelatedPaperIds = (paperId, limit = 10) =>
   client.get(`/graph/related/${paperId}`, { params: { limit } }).then((r) => r.data)

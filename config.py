@@ -46,6 +46,7 @@ try:
 
         # ── Groq LLM ─────────────────────────────────────────────────────────────
         groq_api_key: str = Field(default="")
+        groq_model: str = Field(default="llama-3.1-8b-instant")
 
         # ── OpenAlex discovery ───────────────────────────────────────────────────
         openalex_api_key: str = Field(default="")
@@ -54,12 +55,19 @@ try:
         secret_key: str = Field(default="change-me-in-production")
         environment: str = Field(default="development")
         log_level: str = Field(default="INFO")
+        cors_origins: str = Field(
+            default="http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000",
+            description="Comma-separated list of allowed CORS origins",
+        )
 
         # ── Sentence Transformers ─────────────────────────────────────────────────
         embedding_model: str = Field(default="sentence-transformers/all-MiniLM-L6-v2")
         vector_size: int = Field(default=384)
         graph_similarity_threshold: float = Field(default=0.82, ge=0.0, le=1.0)
         graph_similarity_max_neighbors: int = Field(default=10, ge=1, le=100)
+
+        def cors_origin_list(self) -> list[str]:
+            return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 except ImportError:
     # Graceful fallback when pydantic-settings is not yet installed in host environment
@@ -75,14 +83,22 @@ except ImportError:
             self.neo4j_user = os.getenv("NEO4J_USER", "neo4j")
             self.neo4j_password = os.getenv("NEO4J_PASSWORD", "password")
             self.groq_api_key = os.getenv("GROQ_API_KEY", "")
+            self.groq_model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
             self.openalex_api_key = os.getenv("OPENALEX_API_KEY", "")
             self.secret_key = os.getenv("SECRET_KEY", "change-me-in-production")
             self.environment = os.getenv("ENVIRONMENT", "development")
             self.log_level = os.getenv("LOG_LEVEL", "INFO")
+            self.cors_origins = os.getenv(
+                "CORS_ORIGINS",
+                "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000",
+            )
             self.embedding_model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
             self.vector_size = int(os.getenv("VECTOR_SIZE", "384"))
             self.graph_similarity_threshold = float(os.getenv("GRAPH_SIMILARITY_THRESHOLD", "0.82"))
             self.graph_similarity_max_neighbors = int(os.getenv("GRAPH_SIMILARITY_MAX_NEIGHBORS", "10"))
+
+        def cors_origin_list(self) -> list[str]:
+            return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
 @lru_cache(maxsize=1)

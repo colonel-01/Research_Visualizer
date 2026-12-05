@@ -31,7 +31,9 @@ def create_topic_endpoint(topic: TopicCreate):
         return TopicResponse.from_topic(created)
     except Exception as exc:
         logger.error(f"Error creating topic: {exc}")
-        raise HTTPException(status_code=400, detail=str(exc))
+        if "duplicate" in str(exc).lower():
+            raise HTTPException(status_code=409, detail="Topic already exists")
+        raise HTTPException(status_code=500, detail="Failed to create topic")
 
 
 @router.get("/", response_model=List[TopicResponse])

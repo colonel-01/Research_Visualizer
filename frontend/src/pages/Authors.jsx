@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { listAuthors, getAuthor, getAuthorCollaborators } from '../api/authors'
+import { getAuthor, getAuthorCollaborators, listAuthors } from '../api/authors'
 import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
 
 export default function Authors() {
@@ -13,45 +13,152 @@ export default function Authors() {
   const [error, setError] = useState('')
   const initialName = useRef(params.get('q') || '')
 
-  const load = useCallback(async (event) => {
-    event?.preventDefault()
-    setLoading(true); setError('')
-    if (query) setParams({ q: query })
-    try {
-      const data = await listAuthors({ limit: 30, name: query || undefined })
-      setAuthors(data)
-    } catch (err) { setError(err) }
-    finally { setLoading(false) }
-  }, [query, setParams])
+  const load = useCallback(
+    async (event) => {
+      event?.preventDefault()
+      setLoading(true)
+      setError('')
+      const trimmed = query.trim()
+      setParams(trimmed ? { q: trimmed } : {})
+      try {
+        const data = await listAuthors({ limit: 30, name: trimmed || undefined })
+        setAuthors(data)
+      } catch (err) {
+        setError(err)
+      } finally {
+        setLoading(false)
+      }
+    },
+    [query, setParams],
+  )
 
   useEffect(() => {
     let active = true
     listAuthors({ limit: 30, name: initialName.current || undefined })
-      .then((data) => active && setAuthors(data))
-      .catch((err) => active && setError(err))
-      .finally(() => active && setLoading(false))
-    return () => { active = false }
+      .then((data) => {
+        if (active) setAuthors(data)
+      })
+      .catch((err) => {
+        if (active) setError(err)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
   const selectAuthor = async (author) => {
     setSelected(author)
     try {
-      const [detail, coauthors] = await Promise.all([getAuthor(author.id), getAuthorCollaborators(author.id, 20)])
-      setSelected(detail); setCollaborators(coauthors)
-    } catch (err) { setError(err) }
+      const [detail, coauthors] = await Promise.all([
+        getAuthor(author.id),
+        getAuthorCollaborators(author.id, 20),
+      ])
+      setSelected(detail)
+      setCollaborators(coauthors)
+    } catch (err) {
+      setError(err)
+    }
   }
 
   return (
     <div className="space-y-5">
-      <div><h1 className="text-2xl font-bold">Authors</h1><p className="mt-1 text-sm text-slate-500">Profiles and collaborations available through the author API.</p></div>
+      <div>
+        <h1 className="text-2xl font-bold">Authors</h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Profiles and collaborations available through the author API.
+        </p>
+      </div>
+
       <form onSubmit={load} className="flex gap-2">
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search authors" className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm" />
-        <button type="submit" className="rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white">Search</button>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search authors"
+          className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+        />
+        <button
+          type="submit"
+          className="rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white"
+        >
+          Search
+        </button>
       </form>
-      {loading ? <LoadingState /> : error ? <ErrorState error={error} /> : (
+
+      {loading ? (
+        <LoadingState />
+      ) : error ? (
+        <ErrorState error={error} onRetry={load} />
+      ) : (
         <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-          <div className="space-y-2">{authors.length ? authors.map((author) => <button key={author.id} type="button" onClick={() => selectAuthor(author)} className={`w-full rounded-lg border p-3 text-left ${selected?.id === author.id ? 'border-indigo-300 bg-indigo-50' : 'border-slate-200 bg-white'}`}><p className="font-semibold">{author.name}</p><p className="mt-1 text-xs text-slate-500">{author.affiliations?.join(', ') || 'No affiliation data'}</p></button>) : <EmptyState title="No authors" />}</div>
-          <aside className="rounded-xl border border-slate-200 bg-white p-5">{selected ? <><h2 className="text-lg font-semibold">{selected.name}</h2>{selected.affiliations?.length > 0 && <p className="mt-2 text-sm text-slate-600">{selected.affiliations.join(', ')}</p>}<div className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-400">h-index</p><p className="mt-1 font-semibold">{selected.h_index ?? 'Unavailable'}</p></div><div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-400">Paper count</p><p className="mt-1 font-semibold">{selected.paper_count ?? 'Unavailable'}</p></div></div>{collaborators.length > 0 && <div className="mt-5"><h3 className="text-sm font-semibold">Collaborators</h3><div className="mt-2 flex flex-wrap gap-2">{collaborators.map((item) => <span key={item.id} className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">{item.name}</span>)}</div></div>}</> : <EmptyState title="Select an author" text="Choose an author profile to see available details." />}</aside>
+          <div className="space-y-2">
+            {authors.length ? (
+              authors.map((author) => (
+                <button
+                  key={author.id}
+                  type="button"
+                  onClick={() => selectAuthor(author)}
+                  className={`w-full rounded-lg border p-3 text-left ${
+                    selected?.id === author.id
+                      ? 'border-indigo-300 bg-indigo-50'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <p className="font-semibold">{author.name}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {author.affiliations?.join(', ') || 'No affiliation data'}
+                  </p>
+                </button>
+              ))
+            ) : (
+              <EmptyState title="No authors" />
+            )}
+          </div>
+
+          <aside className="rounded-xl border border-slate-200 bg-white p-5">
+            {selected ? (
+              <>
+                <h2 className="text-lg font-semibold">{selected.name}</h2>
+                {selected.affiliations?.length > 0 && (
+                  <p className="mt-2 text-sm text-slate-600">
+                    {selected.affiliations.join(', ')}
+                  </p>
+                )}
+                <div className="mt-4 grid grid-cols-2 gap-3">
+                  <div className="rounded-lg bg-slate-50 p-3">
+                    <p className="text-xs text-slate-400">h-index</p>
+                    <p className="mt-1 font-semibold">{selected.h_index ?? 'Unavailable'}</p>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 p-3">
+                    <p className="text-xs text-slate-400">Paper count</p>
+                    <p className="mt-1 font-semibold">{selected.paper_count ?? 'Unavailable'}</p>
+                  </div>
+                </div>
+                {collaborators.length > 0 && (
+                  <div className="mt-5">
+                    <h3 className="text-sm font-semibold">Collaborators</h3>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {collaborators.map((item) => (
+                        <span
+                          key={item.id}
+                          className="rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600"
+                        >
+                          {item.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <EmptyState
+                title="Select an author"
+                text="Choose an author profile to see available details."
+              />
+            )}
+          </aside>
         </div>
       )}
     </div>

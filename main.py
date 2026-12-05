@@ -12,25 +12,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from utils.logger import logger
+from utils.logger import configure_logging, logger
 
 from config import settings
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
-logger.remove()
-logger.add(
-    sys.stderr,
-    level=settings.log_level,
-    format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
-    colorize=True,
-)
-logger.add(
-    "logs/researchgraph.log",
-    rotation="10 MB",
-    retention="7 days",
-    level="DEBUG",
-    enqueue=True,
-)
+configure_logging(log_level=settings.log_level)
 
 
 # ── Lifespan (startup / shutdown) ─────────────────────────────────────────────
@@ -118,7 +105,7 @@ app = FastAPI(
 # ── CORS ──────────────────────────────────────────────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if settings.environment == "development" else [],
+    allow_origins=settings.cors_origin_list(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -187,14 +174,20 @@ def health_check():
 
 
 # ── Visualizer UI & Static Assets ───────────────────────────────────────────
-static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+base_dir = os.path.dirname(os.path.abspath(__file__))
+static_dir = os.path.join(base_dir, "static")
+frontend_dist_dir = os.path.join(base_dir, "frontend", "dist")
+frontend_assets_dir = os.path.join(frontend_dist_dir, "assets")
+
 if os.path.exists(static_dir):
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
+if os.path.exists(frontend_assets_dir):
+    app.mount("/assets", StaticFiles(directory=frontend_assets_dir), name="frontend-assets")
 
 
 @app.get("/visualizer", tags=["UI"])
 def visualizer():
-    """Serve the interactive ResearchGraph visualizer web dashboard."""
+    """Serve the standalone ResearchGraph visualizer web dashboard."""
     index_file = os.path.join(static_dir, "index.html")
     if os.path.exists(index_file):
         return FileResponse(index_file)
@@ -203,6 +196,9 @@ def visualizer():
 
 @app.get("/", tags=["Root"])
 def root():
+    dist_index = os.path.join(frontend_dist_dir, "index.html")
+    if os.path.exists(dist_index):
+        return FileResponse(dist_index)
     index_file = os.path.join(static_dir, "index.html")
     if os.path.exists(index_file):
         return FileResponse(index_file)

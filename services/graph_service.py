@@ -194,10 +194,12 @@ def get_author_collaborations(author_id: str) -> Dict[str, Any]:
         with get_neo4j_session() as session:
             result = session.run(
                 """
-                MATCH (a:Author {author_id: $author_id})-[:AUTHORED]->(p:Paper)<-[:AUTHORED]-(co:Author)
-                WHERE co.author_id <> $author_id
+                MATCH (a:Author)-[:AUTHORED]->(p:Paper)<-[:AUTHORED]-(co:Author)
+                WHERE (a.author_id = $author_id OR a.author_key = $author_id)
+                  AND co.author_id <> a.author_id
                 RETURN DISTINCT
                     a.author_key AS root_id,
+                    a.name AS root_name,
                     co.author_key AS co_id,
                     co.name AS co_name,
                     p.paper_id AS paper_id,
@@ -207,6 +209,13 @@ def get_author_collaborations(author_id: str) -> Dict[str, Any]:
             )
             for record in result:
                 root_id = record["root_id"] or author_id
+                if root_id not in nodes:
+                    nodes[root_id] = {
+                        "id": root_id,
+                        "label": "Author",
+                        "name": record.get("root_name") or author_id,
+                        "is_root": True,
+                    }
                 co_id = record["co_id"]
                 if co_id and co_id not in nodes:
                     nodes[co_id] = {"id": co_id, "label": "Author", "name": record["co_name"]}
@@ -223,10 +232,8 @@ def get_author_collaborations(author_id: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning(f"get_author_collaborations failed for {author_id}: {exc}")
 
-    if author_id not in nodes:
-        root_id = next((edge["source"] for edge in edges), author_id)
-        if root_id not in nodes:
-            nodes[root_id] = {"id": root_id, "label": "Author", "name": author_id, "is_root": True}
+    if not nodes:
+        nodes[author_id] = {"id": author_id, "label": "Author", "name": author_id, "is_root": True}
     return {"nodes": list(nodes.values()), "edges": edges}
 
 
@@ -346,12 +353,13 @@ def get_author_network(topic: str) -> Dict[str, Any]:
                 """
                 MATCH (t:Topic)<-[:HAS_TOPIC]-(p:Paper)<-[:AUTHORED]-(a:Author)
                 WHERE t.topic_key = $topic_key OR t.name = $topic
-                WITH a, collect(p.paper_id) AS papers
-                MATCH (a)-[:AUTHORED]->(p2:Paper)<-[:AUTHORED]-(co:Author)
+                WITH t, a, count(DISTINCT p) AS paper_count
+                MATCH (a)-[:AUTHORED]->(p2:Paper)-[:HAS_TOPIC]->(t)
+                MATCH (p2)<-[:AUTHORED]-(co:Author)
                 WHERE co.author_id <> a.author_id
                 RETURN DISTINCT a.author_key AS a_id, co.author_key AS co_id,
                        a.name AS a_name, co.name AS co_name,
-                       size(papers) AS paper_count
+                       paper_count
                 LIMIT 200
                 """,
                 topic=topic,

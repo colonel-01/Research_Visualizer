@@ -5,6 +5,7 @@ database/repositories/author_repository.py — CRUD for authors collection.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from typing import List, Optional
 
 try:
@@ -64,7 +65,7 @@ def find_by_name(name: str, limit: int = 10) -> List[Author]:
     db = get_db()
     try:
         cursor = db.authors.find(
-            {"name": {"$regex": name, "$options": "i"}}
+            {"name": {"$regex": re.escape(name.strip()), "$options": "i"}}
         ).limit(limit)
         return [_doc_to_author(doc) for doc in cursor]
     except PyMongoError as exc:
@@ -131,6 +132,23 @@ def list_authors(skip: int = 0, limit: int = 20) -> List[Author]:
     except PyMongoError as exc:
         logger.error(f"MongoDB error listing authors: {exc}")
         return []
+
+
+def update_paper_count(author_id: str, delta: int = 1) -> None:
+    """Increment or decrement paper_count for an author."""
+    if not ObjectId.is_valid(author_id):
+        return
+    db = get_db()
+    try:
+        db.authors.update_one(
+            {"_id": ObjectId(author_id)},
+            {
+                "$inc": {"paper_count": delta},
+                "$set": {"updated_at": datetime.now(tz=timezone.utc)},
+            },
+        )
+    except PyMongoError as exc:
+        logger.warning(f"Could not update paper_count for author {author_id}: {exc}")
 
 
 def get_collaborators(author_id: str, limit: int = 20) -> List[Author]:

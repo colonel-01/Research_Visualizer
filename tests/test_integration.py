@@ -11,7 +11,12 @@ the respective test is marked as skipped with a clear diagnostic explanation rat
 than giving a false positive or silently failing.
 """
 
+import os
+import sys
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from config import settings
 from database.mongodb import ping_mongodb, get_db
 from database.qdrant import ping_qdrant, get_qdrant_client

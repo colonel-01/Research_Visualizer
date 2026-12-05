@@ -26,10 +26,12 @@ from config import settings
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 PAPERS_COLLECTION = "papers"
+PAPER_CHUNKS_COLLECTION = "paper_chunks"
 VECTOR_SIZE = settings.vector_size  # all-MiniLM-L6-v2 -> 384
 
 # ── Singleton ─────────────────────────────────────────────────────────────────
 _qdrant_client: Optional[QdrantClient] = None
+_indexes_ensured: bool = False
 
 
 def get_qdrant_client() -> QdrantClient:
@@ -91,22 +93,40 @@ def search_qdrant(
     )
 
 
-def _ensure_collection(client: QdrantClient) -> None:
-    """Create the papers collection if it does not already exist."""
+def _ensure_collection(client: QdrantClient, collection_name: str = PAPERS_COLLECTION) -> None:
+    """Create a Qdrant collection if it does not already exist and ensure payload indexes."""
+    global _indexes_ensured
     try:
         existing = [c.name for c in client.get_collections().collections]
-        if PAPERS_COLLECTION not in existing:
+        if collection_name not in existing:
             client.create_collection(
-                collection_name=PAPERS_COLLECTION,
+                collection_name=collection_name,
                 vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
             )
-            logger.info(f"Qdrant collection '{PAPERS_COLLECTION}' created.")
-            # Create payload indexes for fast filtering
-            _create_payload_indexes(client)
+            logger.info(f"Qdrant collection '{collection_name}' created.")
         else:
-            logger.info(f"Qdrant collection '{PAPERS_COLLECTION}' already exists.")
+            logger.info(f"Qdrant collection '{collection_name}' already exists.")
+        if collection_name == PAPERS_COLLECTION and not _indexes_ensured:
+            _create_payload_indexes(client)
+            _indexes_ensured = True
+        elif collection_name == PAPER_CHUNKS_COLLECTION:
+            try:
+                client.create_payload_index(
+                    collection_name=PAPER_CHUNKS_COLLECTION,
+                    field_name="paper_id",
+                    field_schema=PayloadSchemaType.KEYWORD,
+                )
+            except Exception:
+                pass
     except Exception as exc:
-        logger.warning(f"Could not ensure Qdrant collection: {exc}")
+        logger.warning(f"Could not ensure Qdrant collection '{collection_name}': {exc}")
+
+
+def ensure_chunks_collection() -> Optional[QdrantClient]:
+    """Ensure the paper_chunks collection exists and return the Qdrant client."""
+    client = get_qdrant_client()
+    _ensure_collection(client, PAPER_CHUNKS_COLLECTION)
+    return client
 
 
 def _create_payload_indexes(client: QdrantClient) -> None:
@@ -117,6 +137,8 @@ def _create_payload_indexes(client: QdrantClient) -> None:
         "topics": PayloadSchemaType.KEYWORD,
         "authors": PayloadSchemaType.KEYWORD,
         "venue": PayloadSchemaType.KEYWORD,
+        "doi": PayloadSchemaType.KEYWORD,
+        "arxiv_id": PayloadSchemaType.KEYWORD,
     }
     for field, schema_type in index_fields.items():
         try:
@@ -143,7 +165,7 @@ def ping_qdrant() -> bool:
 
 def close_qdrant() -> None:
     """Close Qdrant client."""
-    global _qdrant_client
+    global _qdrant_client, _indexes_ensured
     if _qdrant_client is not None:
         try:
             _qdrant_client.close()
@@ -152,3 +174,4 @@ def close_qdrant() -> None:
             logger.warning(f"Error closing Qdrant client: {exc}")
         finally:
             _qdrant_client = None
+            _indexes_ensured = False

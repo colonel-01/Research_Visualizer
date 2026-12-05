@@ -105,18 +105,27 @@ def _parse_feed(xml_content: bytes) -> Dict[str, Any]:
     return {"count": total, "results": entries}
 
 
-def search_works(topic: str, start: int = 0, max_results: int = 25) -> Dict[str, Any]:
+def search_works(
+    topic: str,
+    start: int = 0,
+    max_results: int = 25,
+    ai_ml_only: bool = True,
+) -> Dict[str, Any]:
     if not topic.strip():
         raise ValueError("topic cannot be empty")
     search_terms = topic.strip().replace('"', "")
-    category_filter = " OR ".join(f"cat:{category}" for category in AI_ML_CATEGORIES)
+    if ai_ml_only:
+        category_filter = " OR ".join(f"cat:{category}" for category in AI_ML_CATEGORIES)
+        search_query = f'(all:"{search_terms}") AND ({category_filter})'
+    else:
+        search_query = f'all:"{search_terms}"'
     response = _request({
-            "search_query": f'(all:"{search_terms}") AND ({category_filter})',
-            "start": start,
-            "max_results": max_results,
-            "sortBy": "relevance",
-            "sortOrder": "descending",
-        })
+        "search_query": search_query,
+        "start": start,
+        "max_results": max_results,
+        "sortBy": "relevance",
+        "sortOrder": "descending",
+    })
     result = _parse_feed(response.content)
     result.update({"start": start, "max_results": max_results})
     return result
