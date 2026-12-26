@@ -1,9 +1,69 @@
 @import "tailwindcss";
 
+/*
+ * ResearchGraph design system — "scholar's desk"
+ * Warm paper neutrals, verdigris-ink accent, editorial serif headings.
+ *
+ * The existing pages are written with Tailwind's `slate-*` (neutrals) and
+ * `indigo-*` (accent) classes. Re-defining those two scales here restyles
+ * every page consistently without touching any component logic.
+ */
+@theme {
+  --font-sans: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Fraunces", ui-serif, Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+
+  /* warm paper / ink neutrals (replaces cool slate) */
+  --color-slate-50: #f9f7f2;
+  --color-slate-100: #f2eee5;
+  --color-slate-200: #e5dfd2;
+  --color-slate-300: #d0c8b7;
+  --color-slate-400: #a59c8a;
+  --color-slate-500: #7b7363;
+  --color-slate-600: #5d5649;
+  --color-slate-700: #453f36;
+  --color-slate-800: #2e2a24;
+  --color-slate-900: #1e1b17;
+  --color-slate-950: #13110e;
+
+  /* verdigris accent (replaces indigo) */
+  --color-indigo-50: #edf7f5;
+  --color-indigo-100: #d3ede8;
+  --color-indigo-200: #a8dad1;
+  --color-indigo-300: #72c0b4;
+  --color-indigo-400: #42a295;
+  --color-indigo-500: #24877b;
+  --color-indigo-600: #1b6e65;
+  --color-indigo-700: #185a53;
+  --color-indigo-800: #164a45;
+  --color-indigo-900: #143e3a;
+  --color-indigo-950: #082422;
+
+  /* deep ink for the sidebar */
+  --color-ink-100: #e4eeec;
+  --color-ink-300: #b4c8c4;
+  --color-ink-400: #8ca39f;
+  --color-ink-500: #67807b;
+  --color-ink-700: #263d3b;
+  --color-ink-800: #172a29;
+  --color-ink-900: #0f1f1e;
+  --color-ink-950: #091413;
+
+  /* highlight (marker-pen amber) */
+  --color-marker: #f2c14e;
+
+  --animate-rise: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
 :root {
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #0f172a;
-  background: #f8fafc;
+  font-family: var(--font-sans);
+  color: var(--color-slate-900);
+  background: var(--color-slate-50);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -11,12 +71,107 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; min-height: 100vh; }
-button, input, select { font: inherit; }
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    radial-gradient(1200px 600px at 110% -10%, rgb(36 135 123 / 0.07), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgb(242 193 78 / 0.08), transparent 60%),
+    var(--color-slate-50);
+  background-attachment: fixed;
+}
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
+::selection { background: rgb(242 193 78 / 0.45); color: var(--color-slate-950); }
+
 .line-clamp-3 {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/*
+ * Unlayered rules below intentionally win over Tailwind utilities, so the
+ * existing page markup picks up the new typography and surfaces.
+ */
+
+/* Editorial page titles */
+main h1 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: clamp(1.75rem, 1.3rem + 1.4vw, 2.35rem);
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: var(--color-slate-950);
+  font-variation-settings: "opsz" 96;
+}
+main h1 + p { max-width: 68ch; line-height: 1.6; }
+main h2 { letter-spacing: -0.01em; }
+
+/* Page content gently rises in on navigation */
+main > div { animation: var(--animate-rise); }
+
+/* Cards: soft paper elevation */
+.rounded-xl.border.bg-white,
+.rounded-xl.border.border-slate-200 {
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.8) inset,
+    0 1px 2px rgb(46 42 36 / 0.04),
+    0 4px 16px -6px rgb(46 42 36 / 0.08);
+}
+
+/* Form controls */
+main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+main select,
+main textarea {
+  background-color: #fffdf9;
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+}
+main input:not([type="checkbox"]):not([type="radio"]):focus,
+main select:focus,
+main textarea:focus {
+  outline: none;
+  border-color: var(--color-indigo-400);
+  box-shadow: 0 0 0 3px rgb(36 135 123 / 0.16);
+  background-color: #fff;
+}
+input[type="checkbox"], input[type="radio"] { accent-color: var(--color-indigo-600); }
+
+/* Primary buttons get a little depth */
+main .bg-indigo-600 {
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.15) inset, 0 2px 6px -2px rgb(27 110 101 / 0.5);
+}
+main button:disabled { cursor: not-allowed; opacity: 0.6; }
+
+/* IDs and code read better in mono */
+code, kbd, .font-mono { font-family: var(--font-mono); }
+
+/* Scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--color-slate-300) transparent; }
+
+/* Knowledge-graph canvas: faint dot grid */
+.graph-canvas {
+  background-color: #fffdf9;
+  background-image: radial-gradient(rgb(123 115 99 / 0.18) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+/* vis-network hover tooltip */
+div.vis-tooltip {
+  font-family: var(--font-sans) !important;
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+  color: var(--color-slate-800) !important;
+  background: #fffdf9 !important;
+  border: 1px solid var(--color-slate-200) !important;
+  border-radius: 10px !important;
+  padding: 8px 10px !important;
+  box-shadow: 0 10px 30px -10px rgb(46 42 36 / 0.3) !important;
+  max-width: 320px;
+  white-space: pre-wrap !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

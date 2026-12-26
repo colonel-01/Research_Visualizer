@@ -11,7 +11,9 @@ export default function Authors() {
   const [collaborators, setCollaborators] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [detailError, setDetailError] = useState('')
   const initialName = useRef(params.get('q') || '')
+  const selectionRef = useRef(null)
 
   const load = useCallback(
     async (event) => {
@@ -50,16 +52,20 @@ export default function Authors() {
   }, [])
 
   const selectAuthor = async (author) => {
+    selectionRef.current = author.id
     setSelected(author)
+    setCollaborators([]) // don't show the previous author's collaborators
+    setDetailError('')
     try {
       const [detail, coauthors] = await Promise.all([
         getAuthor(author.id),
         getAuthorCollaborators(author.id, 20),
       ])
+      if (selectionRef.current !== author.id) return // a newer click won
       setSelected(detail)
       setCollaborators(coauthors)
     } catch (err) {
-      setError(err)
+      if (selectionRef.current === author.id) setDetailError(err)
     }
   }
 
@@ -120,7 +126,12 @@ export default function Authors() {
           <aside className="rounded-xl border border-slate-200 bg-white p-5">
             {selected ? (
               <>
-                <h2 className="text-lg font-semibold">{selected.name}</h2>
+                <h2 className="font-display text-xl font-semibold">{selected.name}</h2>
+                {detailError && (
+                  <div className="mt-3">
+                    <ErrorState error={detailError} onRetry={() => selectAuthor(selected)} />
+                  </div>
+                )}
                 {selected.affiliations?.length > 0 && (
                   <p className="mt-2 text-sm text-slate-600">
                     {selected.affiliations.join(', ')}

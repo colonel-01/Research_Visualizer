@@ -109,7 +109,7 @@ export default function IngestSync() {
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-semibold">Tri-Database Health &amp; Sync Status</h2>
+          <h2 className="font-display text-lg font-semibold">Tri-Database Health &amp; Sync Status</h2>
           <div className="flex gap-2">
             <button
               type="button"
@@ -180,7 +180,7 @@ export default function IngestSync() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-6">
-        <h2 className="mb-4 text-base font-semibold">Manual Paper Ingestion</h2>
+        <h2 className="mb-4 font-display text-lg font-semibold">Manual Paper Ingestion</h2>
         {ingestError && <div className="mb-4"><ErrorState error={ingestError} /></div>}
         {ingestResult && (
           <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
@@ -189,6 +189,12 @@ export default function IngestSync() {
               Qdrant synced: {String(ingestResult.sync_status?.qdrant_synced)} | Neo4j synced:{' '}
               {String(ingestResult.sync_status?.neo4j_synced)}
             </p>
+            {ingestResult.sync_status?.last_sync_error && (
+              <p className="mt-1 text-xs text-amber-700">
+                {ingestResult.sync_status.last_sync_error} The paper is saved and will sync
+                automatically once the database is reachable (or use Sync now).
+              </p>
+            )}
             <Link
               to={`/papers/${ingestResult.id}`}
               className="mt-2 inline-block text-xs font-semibold text-indigo-700 hover:underline"

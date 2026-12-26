@@ -38,7 +38,7 @@ def _provider_error(exc: Exception) -> HTTPException:
 def search_openalex(
     topic: str = Query(..., min_length=1, max_length=300),
     page: int = Query(1, ge=1),
-    per_page: int = Query(25, ge=1, le=100),
+    per_page: int = Query(25, ge=1, le=200),
 ) -> Dict[str, Any]:
     try:
         return openalex_client.search_works(topic, page=page, per_page=per_page)
@@ -77,7 +77,7 @@ def ingest_openalex_work(
 def search_arxiv(
     topic: str = Query(..., min_length=1, max_length=300),
     start: int = Query(0, ge=0),
-    max_results: int = Query(25, ge=1, le=100),
+    max_results: int = Query(25, ge=1, le=200),
     ai_ml_only: bool = Query(True, description="Restrict search to AI/ML arXiv categories"),
 ) -> Dict[str, Any]:
     try:

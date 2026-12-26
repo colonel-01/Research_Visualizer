@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import threading
 import time
@@ -9,7 +10,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any, Dict, List
 
-from services.provider_http import ProviderAPIError, get_provider_response
+from services.provider_http import ProviderAPIError, TTLCache, get_provider_response, user_agent
 
 ARXIV_QUERY_URL = "https://export.arxiv.org/api/query"
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -20,23 +21,39 @@ _ARXIV_ID_PATTERN = re.compile(
 _REQUEST_LOCK = threading.Lock()
 _LAST_REQUEST_AT = 0.0
 AI_ML_CATEGORIES = ("cs.AI", "cs.LG", "stat.ML", "cs.CL", "cs.CV")
+ARXIV_MIN_INTERVAL = 3.0  # arXiv API terms: one request every 3 seconds
+MAX_RESULTS_PER_CALL = 200
+_search_cache = TTLCache(maxsize=128, ttl=600)
+_work_cache = TTLCache(maxsize=1024, ttl=1800)
+
+
+def throttle() -> None:
+    """Block until this process may send another request to arxiv.org."""
+    global _LAST_REQUEST_AT
+    with _REQUEST_LOCK:
+        delay = ARXIV_MIN_INTERVAL - (time.monotonic() - _LAST_REQUEST_AT)
+        if delay > 0:
+            time.sleep(delay)
+        _LAST_REQUEST_AT = time.monotonic()
 
 
 def _request(params: Dict[str, Any]):
     global _LAST_REQUEST_AT
     with _REQUEST_LOCK:
-        delay = 3.0 - (time.monotonic() - _LAST_REQUEST_AT)
+        delay = ARXIV_MIN_INTERVAL - (time.monotonic() - _LAST_REQUEST_AT)
         if delay > 0:
             time.sleep(delay)
-        response = get_provider_response(
-            "arXiv",
-            ARXIV_QUERY_URL,
-            params=params,
-            headers={"User-Agent": "ResearchGraph/1.0 (academic metadata discovery)"},
-            timeout=30.0,
-        )
-        _LAST_REQUEST_AT = time.monotonic()
-        return response
+        try:
+            return get_provider_response(
+                "arXiv",
+                ARXIV_QUERY_URL,
+                params=params,
+                headers={"User-Agent": user_agent()},
+                timeout=30.0,
+                min_retry_delay=ARXIV_MIN_INTERVAL,  # retries respect the 3 s rule too
+            )
+        finally:
+            _LAST_REQUEST_AT = time.monotonic()
 
 
 def _base_arxiv_id(identifier: str) -> str:
@@ -113,6 +130,11 @@ def search_works(
 ) -> Dict[str, Any]:
     if not topic.strip():
         raise ValueError("topic cannot be empty")
+    max_results = max(1, min(int(max_results), MAX_RESULTS_PER_CALL))
+    cache_key = (" ".join(topic.split()).casefold(), start, max_results, ai_ml_only)
+    cached = _search_cache.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     search_terms = topic.strip().replace('"', "")
     if ai_ml_only:
         category_filter = " OR ".join(f"cat:{category}" for category in AI_ML_CATEGORIES)
@@ -128,15 +150,23 @@ def search_works(
     })
     result = _parse_feed(response.content)
     result.update({"start": start, "max_results": max_results})
-    return result
+    for entry in result["results"]:
+        if entry.get("arxiv_id"):
+            _work_cache.set(_base_arxiv_id(entry["arxiv_id"]), entry)
+    _search_cache.set(cache_key, result)
+    return copy.deepcopy(result)
 
 
 def get_work(arxiv_id: str) -> Dict[str, Any]:
     identifier = _base_arxiv_id(arxiv_id)
     if not _ARXIV_ID_PATTERN.fullmatch(arxiv_id.strip()):
         raise ValueError("arxiv_id must be an arXiv identifier")
+    cached = _work_cache.get(identifier)
+    if cached is not None:
+        return copy.deepcopy(cached)
     response = _request({"id_list": identifier, "max_results": 1})
     result = _parse_feed(response.content)
     if not result["results"]:
         raise ProviderAPIError("arXiv", "Paper not found", status_code=404)
-    return result["results"][0]
+    _work_cache.set(identifier, result["results"][0])
+    return copy.deepcopy(result["results"][0])

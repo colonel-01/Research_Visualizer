@@ -10,6 +10,18 @@ from utils.logger import logger
 
 from database.neo4j import get_neo4j_session
 
+try:
+    from neo4j.exceptions import AuthError as _Neo4jAuthError, ServiceUnavailable as _Neo4jDown
+except ImportError:  # pragma: no cover
+    _Neo4jAuthError = _Neo4jDown = ()  # type: ignore
+
+
+def _raise_if_unreachable(exc: Exception) -> None:
+    """Query errors degrade to empty results, but "Neo4j is unreachable" must
+    surface (as a 503 with a reason) instead of a misleading empty graph."""
+    if _Neo4jDown and isinstance(exc, (_Neo4jDown, _Neo4jAuthError)):
+        raise exc
+
 
 def _stable_node_id(label: str, props: Dict[str, Any]) -> Optional[str]:
     candidates = {
@@ -47,26 +59,26 @@ def get_node_neighborhood(
     allowed_types = set(node_types or ["Paper", "Author", "Topic"])
     nodes: Dict[str, dict] = {}
     edges: Dict[tuple, dict] = {}
-    identity_predicate = """
-        CASE $node_type
-            WHEN 'Paper' THEN root.paper_id = $node_key
-            WHEN 'Author' THEN root.author_key = $node_key OR root.author_id = $node_key
-            WHEN 'Topic' THEN root.topic_key = $node_key OR root.name = $node_key
-            ELSE false
-        END
-    """
+    # Label-specific root match: uses the per-label indexes and can't pick a
+    # Methodology/Dataset node that merely shares a name with a Topic.
+    root_match = {
+        "Paper": "MATCH (root:Paper {paper_id: $node_key})",
+        "Author": "MATCH (root:Author) WHERE root.author_key = $node_key OR root.author_id = $node_key",
+        "Topic": "MATCH (root:Topic) WHERE root.topic_key = $node_key OR root.name = $node_key",
+    }.get(node_type)
+    if root_match is None:
+        return {"nodes": [], "edges": []}
+    hops = max(1, min(int(max_hops), 4))  # validated int, safe to inline
     try:
         with get_neo4j_session() as session:
             root_records = session.run(
                 f"""
-                MATCH (root)
-                WHERE {identity_predicate}
+                {root_match}
                 RETURN labels(root) AS labels,
                        properties(root) AS props,
                        coalesce(root.paper_id, root.author_key, root.topic_key, root.name) AS node_key
                 LIMIT 1
                 """,
-                node_type=node_type,
                 node_key=node_key,
             )
             root_record = next(iter(root_records), None)
@@ -81,10 +93,10 @@ def get_node_neighborhood(
 
             records = session.run(
                 f"""
-                MATCH path = (root)-[*1..4]-(target)
-                WHERE {identity_predicate}
-                    AND length(path) <= $max_hops
-                    AND all(r IN relationships(path) WHERE type(r) IN $relationship_types)
+                {root_match}
+                WITH root LIMIT 1
+                MATCH path = (root)-[*1..{hops}]-(target)
+                WHERE all(r IN relationships(path) WHERE type(r) IN $relationship_types)
                 RETURN
                     [n IN nodes(path) | {{
                         labels: labels(n),
@@ -99,9 +111,7 @@ def get_node_neighborhood(
                     }}] AS path_edges
                 LIMIT $limit
                 """,
-                node_type=node_type,
                 node_key=node_key,
-                max_hops=max_hops,
                 limit=limit,
                 relationship_types=["AUTHORED", "HAS_TOPIC", "CITES", "RELATED_TO"],
             )
@@ -122,6 +132,7 @@ def get_node_neighborhood(
                         }
                         edges[(source, target, item["type"])] = edge
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_node_neighborhood failed for {node_type} {node_key}: {exc}")
 
     return {"nodes": list(nodes.values()), "edges": list(edges.values())}
@@ -150,22 +161,21 @@ def get_citation_network(paper_id: str, depth: int = 2) -> Dict[str, Any]:
             if root:
                 nodes[paper_id] = root
 
+            hops = max(1, min(int(depth), 4))
             result = session.run(
-                """
-                MATCH path = (p:Paper {paper_id: $paper_id})-[:CITES*1..4]-(related:Paper)
-                WHERE length(path) <= $depth
+                f"""
+                MATCH path = (p:Paper {{paper_id: $paper_id}})-[:CITES*1..{hops}]-(related:Paper)
                 RETURN
-                    [n IN nodes(path) | {props: properties(n), node_key: n.paper_id}] AS path_nodes,
-                    [r IN relationships(path) | {
+                    [n IN nodes(path) | {{props: properties(n), node_key: n.paper_id}}] AS path_nodes,
+                    [r IN relationships(path) | {{
                         source: startNode(r).paper_id,
                         target: endNode(r).paper_id,
                         type: type(r),
                         props: properties(r)
-                    }] AS path_edges
+                    }}] AS path_edges
                 LIMIT 200
                 """,
                 paper_id=paper_id,
-                depth=depth,
             )
             for record in result:
                 for item in record["path_nodes"]:
@@ -181,6 +191,7 @@ def get_citation_network(paper_id: str, depth: int = 2) -> Dict[str, Any]:
                     }
                     edges[(edge["source"], edge["target"], edge["type"])] = edge
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_citation_network failed for {paper_id}: {exc}")
     return {"nodes": list(nodes.values()), "edges": list(edges.values())}
 
@@ -230,6 +241,7 @@ def get_author_collaborations(author_id: str) -> Dict[str, Any]:
                         }
                     )
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_author_collaborations failed for {author_id}: {exc}")
 
     if not nodes:
@@ -256,6 +268,7 @@ def get_related_papers(paper_id: str, limit: int = 10) -> List[str]:
             )
             related = [r["candidate_id"] for r in result if r["candidate_id"]]
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_related_papers failed for {paper_id}: {exc}")
     return related
 
@@ -263,12 +276,14 @@ def get_related_papers(paper_id: str, limit: int = 10) -> List[str]:
 def get_shortest_path(paper_id_1: str, paper_id_2: str) -> List[str]:
     """Return the paper_ids along the shortest citation path between two papers."""
     path_ids: List[str] = []
+    if paper_id_1 == paper_id_2:
+        return [paper_id_1]
     try:
         with get_neo4j_session() as session:
             result = session.run(
                 """
                 MATCH path = shortestPath(
-                    (p1:Paper {paper_id: $paper_id_1})-[:CITES*]-(p2:Paper {paper_id: $paper_id_2})
+                    (p1:Paper {paper_id: $paper_id_1})-[:CITES*..6]-(p2:Paper {paper_id: $paper_id_2})
                 )
                 UNWIND nodes(path) AS n
                 RETURN n.paper_id AS pid
@@ -278,6 +293,7 @@ def get_shortest_path(paper_id_1: str, paper_id_2: str) -> List[str]:
             )
             path_ids = [r["pid"] for r in result if r["pid"]]
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(
             f"get_shortest_path failed between {paper_id_1} and {paper_id_2}: {exc}"
         )
@@ -313,6 +329,7 @@ def get_influential_papers(topic: str, limit: int = 10) -> List[Dict[str, Any]]:
                     }
                 )
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_influential_papers failed for topic '{topic}': {exc}")
     return papers
 
@@ -339,6 +356,7 @@ def get_research_clusters(topic: str) -> Dict[str, Any]:
             for r in result:
                 clusters[r["cluster_name"]] = r["paper_ids"]
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_research_clusters failed for topic '{topic}': {exc}")
     return {"topic": topic, "clusters": clusters}
 
@@ -375,6 +393,7 @@ def get_author_network(topic: str) -> Dict[str, Any]:
                 if a_id and co_id:
                     edges.append({"source": a_id, "target": co_id, "type": "COAUTHORED_ON"})
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_author_network failed for topic '{topic}': {exc}")
     return {"topic": topic, "nodes": list(nodes.values()), "edges": edges}
 
@@ -417,6 +436,7 @@ def get_influential_authors(topic: Optional[str] = None, limit: int = 10) -> Lis
                     }
                 )
     except Exception as exc:
+        _raise_if_unreachable(exc)
         logger.warning(f"get_influential_authors failed: {exc}")
     return authors
 

@@ -14,6 +14,15 @@ try:
 except ImportError:
     pass
 
+def _model_chain(primary: str, fallbacks: str) -> list[str]:
+    chain: list[str] = []
+    for name in [primary, *fallbacks.split(",")]:
+        name = name.strip()
+        if name and name not in chain:
+            chain.append(name)
+    return chain
+
+
 try:
     from pydantic import Field
     from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,13 +52,25 @@ try:
         neo4j_uri: str = Field(default="bolt://localhost:7687")
         neo4j_user: str = Field(default="neo4j")
         neo4j_password: str = Field(default="password")
+        # Empty = the server's home database (Aura names it after the instance id)
+        neo4j_database: str = Field(default="")
 
         # ── Groq LLM ─────────────────────────────────────────────────────────────
         groq_api_key: str = Field(default="")
-        groq_model: str = Field(default="llama-3.1-8b-instant")
+        groq_model: str = Field(default="openai/gpt-oss-20b")
+        groq_fallback_models: str = Field(
+            default="qwen/qwen3.8-27b,openai/gpt-oss-120b",
+            description="Comma-separated models tried when the primary is rate-limited/unavailable",
+        )
+        groq_timeout: float = Field(default=60.0)
+        llm_max_tokens_answer: int = Field(default=1024)
+        llm_max_tokens_summary: int = Field(default=800)
+        llm_max_tokens_compare: int = Field(default=1400)
 
         # ── OpenAlex discovery ───────────────────────────────────────────────────
         openalex_api_key: str = Field(default="")
+        # Optional contact email: puts OpenAlex requests in the faster "polite pool"
+        contact_email: str = Field(default="")
 
         # ── Application ──────────────────────────────────────────────────────────
         secret_key: str = Field(default="change-me-in-production")
@@ -63,8 +84,15 @@ try:
         # ── Sentence Transformers ─────────────────────────────────────────────────
         embedding_model: str = Field(default="sentence-transformers/all-MiniLM-L6-v2")
         vector_size: int = Field(default=384)
-        graph_similarity_threshold: float = Field(default=0.82, ge=0.0, le=1.0)
+        # all-MiniLM-L6-v2 cosine: clearly related papers score ~0.5-0.65, so
+        # 0.82 produced no RELATED_TO edges at all
+        graph_similarity_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
         graph_similarity_max_neighbors: int = Field(default=10, ge=1, le=100)
+        embedding_batch_size: int = Field(default=64, ge=1, le=512)
+        embedding_threads: int = Field(default=4, ge=1, le=64)
+
+        def groq_model_chain(self) -> list[str]:
+            return _model_chain(self.groq_model, self.groq_fallback_models)
 
         def cors_origin_list(self) -> list[str]:
             return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
@@ -82,9 +110,18 @@ except ImportError:
             self.neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
             self.neo4j_user = os.getenv("NEO4J_USER", "neo4j")
             self.neo4j_password = os.getenv("NEO4J_PASSWORD", "password")
+            self.neo4j_database = os.getenv("NEO4J_DATABASE", "")
             self.groq_api_key = os.getenv("GROQ_API_KEY", "")
-            self.groq_model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+            self.groq_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+            self.groq_fallback_models = os.getenv(
+                "GROQ_FALLBACK_MODELS", "qwen/qwen3.8-27b,openai/gpt-oss-120b"
+            )
+            self.groq_timeout = float(os.getenv("GROQ_TIMEOUT", "60"))
+            self.llm_max_tokens_answer = int(os.getenv("LLM_MAX_TOKENS_ANSWER", "1024"))
+            self.llm_max_tokens_summary = int(os.getenv("LLM_MAX_TOKENS_SUMMARY", "800"))
+            self.llm_max_tokens_compare = int(os.getenv("LLM_MAX_TOKENS_COMPARE", "1400"))
             self.openalex_api_key = os.getenv("OPENALEX_API_KEY", "")
+            self.contact_email = os.getenv("CONTACT_EMAIL", "")
             self.secret_key = os.getenv("SECRET_KEY", "change-me-in-production")
             self.environment = os.getenv("ENVIRONMENT", "development")
             self.log_level = os.getenv("LOG_LEVEL", "INFO")
@@ -94,8 +131,13 @@ except ImportError:
             )
             self.embedding_model = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
             self.vector_size = int(os.getenv("VECTOR_SIZE", "384"))
-            self.graph_similarity_threshold = float(os.getenv("GRAPH_SIMILARITY_THRESHOLD", "0.82"))
+            self.graph_similarity_threshold = float(os.getenv("GRAPH_SIMILARITY_THRESHOLD", "0.5"))
             self.graph_similarity_max_neighbors = int(os.getenv("GRAPH_SIMILARITY_MAX_NEIGHBORS", "10"))
+            self.embedding_batch_size = int(os.getenv("EMBEDDING_BATCH_SIZE", "64"))
+            self.embedding_threads = int(os.getenv("EMBEDDING_THREADS", "4"))
+
+        def groq_model_chain(self) -> list[str]:
+            return _model_chain(self.groq_model, self.groq_fallback_models)
 
         def cors_origin_list(self) -> list[str]:
             return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

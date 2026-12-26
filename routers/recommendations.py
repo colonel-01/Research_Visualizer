@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from models.common import ObjectId
 from services.recommendation_service import (
+    RecommendationUnavailable,
     get_recommendations_for_user,
     get_trending_papers,
     record_feedback,
@@ -49,4 +50,7 @@ def get_recommendations_endpoint(
     """Get personalised paper recommendations for a user."""
     if not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=422, detail="Invalid user_id format")
-    return get_recommendations_for_user(user_id, limit=limit)
+    try:
+        return get_recommendations_for_user(user_id, limit=limit)
+    except RecommendationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))

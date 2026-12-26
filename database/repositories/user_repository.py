@@ -30,7 +30,12 @@ def _hash_password(password: str) -> str:
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return _pwd_context.verify(plain, hashed)
+    try:
+        return _pwd_context.verify(plain, hashed)
+    except (ValueError, TypeError) as exc:
+        # bcrypt>=4.1 raises for >72-byte input; unknown hash formats raise too
+        logger.warning(f"Password verification error: {exc}")
+        return False
 
 
 def _doc_to_user(doc: dict) -> User:
@@ -179,7 +184,44 @@ def record_reading_history(user_id: str, entry: ReadingHistoryEntry) -> dict:
         )
     except PyMongoError as exc:
         logger.warning(f"Could not record reading history: {exc}")
+        return doc
+    _learn_interests_from_paper(db, user_id, entry.paper_id)
     return doc
+
+
+def _learn_interests_from_paper(db, user_id: str, paper_id: str) -> None:
+    """Bump the user's weighted interest in each topic of a paper they read.
+
+    This feeds the recommendation profile, which previously had no writer.
+    """
+    try:
+        from bson import ObjectId as BsonObjectId
+        from pymongo import UpdateOne
+
+        if not BsonObjectId.is_valid(paper_id):
+            return
+        paper = db.papers.find_one({"_id": BsonObjectId(paper_id)}, {"topics": 1})
+        topics = [t for t in (paper or {}).get("topics") or [] if t][:8]
+        if not topics:
+            return
+        now = datetime.now(tz=timezone.utc)
+        db.user_interests.bulk_write(
+            [
+                UpdateOne(
+                    {"user_id": user_id, "topic": t},
+                    {
+                        "$inc": {"score": 0.5},
+                        "$set": {"source": "reading_history", "updated_at": now},
+                        "$setOnInsert": {"created_at": now},
+                    },
+                    upsert=True,
+                )
+                for t in topics
+            ],
+            ordered=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"Could not update learned interests: {exc}")
 
 
 def get_reading_history(user_id: str, limit: int = 50) -> List[dict]:

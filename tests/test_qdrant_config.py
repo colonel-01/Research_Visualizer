@@ -27,6 +27,7 @@ class TestQdrantConfiguration(unittest.TestCase):
         mock_client.assert_called_once_with(
             url="https://cluster.example:6333",
             api_key="test-api-key",
+            timeout=30,
         )
 
     @patch("database.qdrant._ensure_collection")
@@ -41,7 +42,7 @@ class TestQdrantConfiguration(unittest.TestCase):
         ):
             qdrant.get_qdrant_client()
 
-        mock_client.assert_called_once_with(host="localhost", port=6333)
+        mock_client.assert_called_once_with(host="localhost", port=6333, timeout=30)
 
 
 if __name__ == "__main__":

@@ -75,9 +75,11 @@ class TestNeo4jIngestion(unittest.TestCase):
         self.session = MagicMock()
         context = MagicMock()
         context.__enter__.return_value = self.session
+        # execute_write(fn, *args) -> fn(tx, *args); use the session as the tx
+        self.session.execute_write.side_effect = lambda fn, *a, **k: fn(self.session, *a, **k)
         self.neo4j_context = context
 
-    @patch("database.repositories.author_repository.get_author_by_id")
+    @patch("database.repositories.author_repository.get_authors_by_ids")
     @patch("database.neo4j.get_neo4j_session")
     @patch(
         "services.ingestion_service._find_graph_similarity_candidates",
@@ -87,12 +89,12 @@ class TestNeo4jIngestion(unittest.TestCase):
         self, _similarity, mock_session, mock_author
     ):
         mock_session.return_value = self.neo4j_context
-        mock_author.return_value = Author(
+        mock_author.return_value = [Author(
             id=AUTHOR_ID,
             name="Research Author",
             affiliations=["Example University"],
             openalex_id="A42",
-        )
+        )]
 
         self.assertTrue(_upsert_to_neo4j(make_paper()))
 
@@ -116,9 +118,14 @@ class TestNeo4jIngestion(unittest.TestCase):
         topic_calls = [
             call for call in self.session.run.call_args_list if "MERGE (t:Topic" in call.args[0]
         ]
-        self.assertEqual(topic_calls[0].kwargs["topic_key"], "graph learning")
+        self.assertEqual(topic_calls[0].kwargs["topics"][0]["topic_key"], "graph learning")
+        author_call = next(
+            call for call in self.session.run.call_args_list if "MERGE (a:Author" in call.args[0]
+        )
+        self.assertEqual(author_call.kwargs["authors"][0]["affiliations"], ["Example University"])
+        self.session.execute_write.assert_called_once()
 
-    @patch("database.repositories.author_repository.get_author_by_id", return_value=None)
+    @patch("database.repositories.author_repository.get_authors_by_ids", return_value=[])
     @patch("database.neo4j.get_neo4j_session")
     @patch("services.ingestion_service._find_graph_similarity_candidates", return_value=[])
     def test_upsert_is_idempotent_and_missing_references_do_not_create_citations(

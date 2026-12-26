@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ExternalLink, Search as SearchIcon } from 'lucide-react'
 import { hybridSearch, semanticSearch, textSearch } from '../api/search'
@@ -98,6 +98,7 @@ export default function Search() {
   const [loading, setLoading] = useState(Boolean(urlQuery.trim() || urlTopic.trim()))
   const [error, setError] = useState('')
   const [ingestStatuses, setIngestStatuses] = useState({})
+  const requestIdRef = useRef(0)
 
   const executeQuery = useCallback(
     async ({
@@ -118,6 +119,10 @@ export default function Search() {
         return
       }
 
+      // Only the newest request may update the page: an older, slower
+      // response must not overwrite newer results.
+      const requestId = ++requestIdRef.current
+      const isCurrent = () => requestIdRef.current === requestId
       setLoading(true)
       setError('')
       setResults([])
@@ -129,8 +134,8 @@ export default function Search() {
         let data
         if (activeSource === 'openalex') {
           data = await searchOpenAlex(trimmed, requestedPage, PAGE_SIZE)
-          setResults(data.results || [])
-          setResultCount(data.count || 0)
+          if (isCurrent()) setResults(data.results || [])
+          if (isCurrent()) setResultCount(data.count || 0)
         } else if (activeSource === 'arxiv') {
           data = await searchArxiv(
             trimmed,
@@ -138,16 +143,16 @@ export default function Search() {
             PAGE_SIZE,
             activeAiMlOnly,
           )
-          setResults(data.results || [])
-          setResultCount(data.count || 0)
+          if (isCurrent()) setResults(data.results || [])
+          if (isCurrent()) setResultCount(data.count || 0)
         } else if (!trimmed && trimmedTopic) {
           data = await listPapers({
             topic: trimmedTopic,
             year: activeYear || undefined,
             limit: PAGE_SIZE,
           })
-          setResults(data)
-          setResultCount(data.length)
+          if (isCurrent()) setResults(data)
+          if (isCurrent()) setResultCount(data.length)
         } else {
           if (activeMode === 'text') data = await textSearch(trimmed, PAGE_SIZE)
           else if (activeMode === 'hybrid') data = await hybridSearch(trimmed, PAGE_SIZE)
@@ -159,13 +164,13 @@ export default function Search() {
               topic: trimmedTopic || undefined,
             })
           }
-          setResults(data)
-          setResultCount(data.length)
+          if (isCurrent()) setResults(data)
+          if (isCurrent()) setResultCount(data.length)
         }
       } catch (err) {
-        setError(err)
+        if (isCurrent()) setError(err)
       } finally {
-        setLoading(false)
+        if (isCurrent()) setLoading(false)
       }
     },
     [],
@@ -189,8 +194,9 @@ export default function Search() {
     } else {
       setLoading(false)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlQuery, urlTopic, urlSource])
+    // Intentionally keyed on the URL only: mode/year/aiMlOnly are read at the
+    // time the URL changes, not re-run on every toggle.
+  }, [urlQuery, urlTopic, urlSource]) // oxlint-disable-line react/exhaustive-deps
 
   const runSearch = async (event, requestedPage = 1) => {
     event?.preventDefault()
@@ -204,7 +210,14 @@ export default function Search() {
     if (trimmed) nextParams.q = trimmed
     if (source !== 'collection') nextParams.source = source
     if (source === 'collection' && trimmedTopic) nextParams.topic = trimmedTopic
+    const urlChanges =
+      (nextParams.q || '') !== urlQuery ||
+      (nextParams.topic || '') !== urlTopic ||
+      (nextParams.source || '') !== (urlSource || '')
     setParams(nextParams)
+    // A URL change already triggers the search via the effect above;
+    // running it here too sent every search twice.
+    if (urlChanges && requestedPage === 1) return
     await executeQuery({
       searchTerm: trimmed,
       activeSource: source,

@@ -45,7 +45,7 @@ def list_authors_endpoint(
 ):
     """List authors or search by name."""
     if name:
-        authors = find_by_name(name, limit=limit)
+        authors = find_by_name(name, limit=limit, skip=skip)
     else:
         authors = list_authors(skip=skip, limit=limit)
     return [AuthorResponse.from_author(a) for a in authors]

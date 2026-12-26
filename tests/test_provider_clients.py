@@ -129,7 +129,7 @@ class TestArxivClient(unittest.TestCase):
 
 class TestProviderHttp(unittest.TestCase):
     @patch("services.provider_http.time.sleep")
-    @patch("services.provider_http.httpx.get")
+    @patch("services.provider_http._http_get")
     def test_retries_rate_limited_provider_response(self, mock_get, _sleep):
         mock_get.side_effect = [
             httpx.Response(429, headers={"Retry-After": "0"}),
@@ -139,7 +139,7 @@ class TestProviderHttp(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(mock_get.call_count, 2)
 
-    @patch("services.provider_http.httpx.get")
+    @patch("services.provider_http._http_get")
     def test_network_failure_has_provider_context(self, mock_get):
         mock_get.side_effect = httpx.ConnectError("unavailable")
         with patch("services.provider_http.time.sleep"):
@@ -150,14 +150,15 @@ class TestProviderHttp(unittest.TestCase):
 
 
 class TestOpenAccessPdf(unittest.TestCase):
-    @patch("services.pdf_service.httpx.get")
-    def test_extracts_text_only_from_pdf_response(self, mock_get):
+    @patch("services.arxiv_client.throttle")
+    @patch("services.pdf_service._download")
+    def test_extracts_text_only_from_pdf_response(self, mock_get, _throttle):
         document = pymupdf.open()
         page = document.new_page()
         page.insert_text((72, 72), "Open access research text")
         pdf_bytes = document.tobytes()
         document.close()
-        mock_get.return_value = httpx.Response(200, content=pdf_bytes)
+        mock_get.return_value = (httpx.Response(200), pdf_bytes)
 
         text = extract_open_access_pdf_text(
             "https://arxiv.org/pdf/2401.12345",
@@ -167,7 +168,7 @@ class TestOpenAccessPdf(unittest.TestCase):
         self.assertIn("Open access research text", text)
         mock_get.assert_called_once()
 
-    @patch("services.pdf_service.httpx.get")
+    @patch("services.pdf_service._download")
     def test_rejects_non_public_pdf_url(self, mock_get):
         with self.assertRaises(ProviderAPIError):
             extract_open_access_pdf_text(
@@ -188,6 +189,7 @@ class TestProviderIngestion(unittest.TestCase):
         existing = MagicMock()
         existing.id = "507f1f77bcf86cd799439011"
         mock_existing.return_value = existing
+        mock_enrich.return_value = existing  # nothing new to merge
         mock_ingest.return_value = existing
 
         result = ingest_discovered_paper({
@@ -203,6 +205,25 @@ class TestProviderIngestion(unittest.TestCase):
         self.assertIs(result, existing)
         mock_enrich.assert_called_once_with(existing, mock_enrich.call_args.args[1])
         mock_ingest.assert_called_once()
+
+    @patch("services.discovery_service.sync_paper_downstream")
+    @patch("services.discovery_service.ingest_paper")
+    @patch("services.discovery_service._enrich_existing")
+    @patch("services.discovery_service._existing_paper")
+    @patch("services.discovery_service._author_ids", return_value=["author-id"])
+    def test_enriched_existing_paper_is_resynced_downstream(
+        self, _author_ids, mock_existing, mock_enrich, mock_ingest, mock_sync
+    ):
+        existing, enriched = MagicMock(), MagicMock()
+        mock_existing.return_value = existing
+        mock_enrich.return_value = enriched  # new authors/topics were merged
+        mock_sync.return_value = enriched
+
+        result = ingest_discovered_paper({"title": "Provider title", "doi": "10.1234/x"})
+
+        self.assertIs(result, enriched)
+        mock_sync.assert_called_once_with(enriched)
+        mock_ingest.assert_not_called()
 
     @patch("services.pdf_service.extract_open_access_pdf_text")
     def test_pdf_fetch_is_skipped_when_not_requested(self, mock_extract):

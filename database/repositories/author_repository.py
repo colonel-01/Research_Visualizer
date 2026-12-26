@@ -34,6 +34,7 @@ def create_author(author: AuthorCreate) -> Author:
     doc = author.model_dump(exclude_none=False)
     if doc.get("openalex_id") is None:
         doc.pop("openalex_id", None)
+    doc["name_key"] = name_key(doc.get("name", ""))
     doc["created_at"] = now
     doc["updated_at"] = now
     try:
@@ -60,13 +61,65 @@ def get_author_by_id(author_id: str) -> Optional[Author]:
         return None
 
 
-def find_by_name(name: str, limit: int = 10) -> List[Author]:
+def get_authors_by_ids(author_ids: List[str]) -> List[Author]:
+    """Fetch many authors in one query (avoids N+1 lookups during ingestion)."""
+    valid = [ObjectId(a) for a in dict.fromkeys(author_ids) if ObjectId.is_valid(a)]
+    if not valid:
+        return []
+    try:
+        return [_doc_to_author(doc) for doc in get_db().authors.find({"_id": {"$in": valid}})]
+    except PyMongoError as exc:
+        logger.error(f"MongoDB error fetching authors: {exc}")
+        return []
+
+
+def name_key(name: str) -> str:
+    """Normalised (whitespace-collapsed, case-folded) author name key."""
+    return " ".join((name or "").split()).casefold()
+
+
+def find_by_exact_name(name: str, limit: int = 20) -> List[Author]:
+    """Exact, case-insensitive name match.
+
+    Uses the indexed `name_key` field; falls back to an anchored regex for
+    documents created before `name_key` existed.
+    """
+    key = name_key(name)
+    if not key:
+        return []
+    db = get_db()
+    try:
+        docs = list(db.authors.find({"name_key": key}).limit(limit))
+        if not docs:
+            pattern = "^" + r"\s+".join(re.escape(part) for part in key.split()) + "$"
+            docs = list(db.authors.find({"name": {"$regex": pattern, "$options": "i"}}).limit(limit))
+        return [_doc_to_author(doc) for doc in docs]
+    except PyMongoError as exc:
+        logger.error(f"MongoDB error finding author by exact name: {exc}")
+        return []
+
+
+def bulk_increment_paper_counts(author_ids: List[str], delta: int = 1) -> None:
+    """Increment paper_count for many authors with a single round trip."""
+    valid = [ObjectId(a) for a in dict.fromkeys(author_ids) if ObjectId.is_valid(a)]
+    if not valid:
+        return
+    try:
+        get_db().authors.update_many(
+            {"_id": {"$in": valid}},
+            {"$inc": {"paper_count": delta}, "$set": {"updated_at": datetime.now(tz=timezone.utc)}},
+        )
+    except PyMongoError as exc:
+        logger.warning(f"Could not bulk update author paper counts: {exc}")
+
+
+def find_by_name(name: str, limit: int = 10, skip: int = 0) -> List[Author]:
     """Case-insensitive name search using a regex."""
     db = get_db()
     try:
         cursor = db.authors.find(
             {"name": {"$regex": re.escape(name.strip()), "$options": "i"}}
-        ).limit(limit)
+        ).skip(skip).limit(limit)
         return [_doc_to_author(doc) for doc in cursor]
     except PyMongoError as exc:
         logger.error(f"MongoDB error searching authors by name: {exc}")

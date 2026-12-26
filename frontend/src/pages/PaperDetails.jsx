@@ -243,6 +243,10 @@ export default function PaperDetails() {
                   Neo4j: {paper.sync_status.neo4j_synced ? 'synced' : 'pending'}
                 </span>
               </dd>
+              {paper.sync_status.last_sync_error &&
+                !(paper.sync_status.qdrant_synced && paper.sync_status.neo4j_synced) && (
+                  <dd className="mt-1 text-xs text-amber-700">{paper.sync_status.last_sync_error}</dd>
+                )}
             </div>
           )}
         </dl>
@@ -250,7 +254,7 @@ export default function PaperDetails() {
 
       {similar.length > 0 && (
         <section>
-          <h2 className="mb-3 text-lg font-semibold">Related papers</h2>
+          <h2 className="mb-3 font-display text-xl font-semibold">Related papers</h2>
           <div className="grid gap-4 lg:grid-cols-2">
             {similar.map((item) => (
               <PaperCard key={item.id || item.paper_id} paper={item} score={item.score} />

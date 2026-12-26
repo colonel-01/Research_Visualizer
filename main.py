@@ -8,9 +8,9 @@ import os
 import sys
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from utils.logger import configure_logging, logger
 
@@ -21,70 +21,53 @@ configure_logging(log_level=settings.log_level)
 
 
 # ── Lifespan (startup / shutdown) ─────────────────────────────────────────────
+def _check(name: str, ping) -> None:
+    try:
+        if ping():
+            logger.info(f"✓ {name} — connected")
+        else:
+            logger.warning(f"✗ {name} — not reachable (check connection settings)")
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"{name} startup check failed: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Ping all databases on startup and close connections on shutdown."""
+    import asyncio
+
+    from database.mongodb import ping_mongodb
+    from database.neo4j import ping_neo4j
+    from database.qdrant import ping_qdrant
+    from services.embedding_service import warm_up
+
     logger.info("=== ResearchGraph starting up ===")
-
-    # MongoDB
-    try:
-        from database.mongodb import get_db, ping_mongodb
-
-        if ping_mongodb():
-            logger.info("✓ MongoDB — connected")
-        else:
-            logger.warning("✗ MongoDB — not reachable (check MONGODB_URI)")
-    except Exception as exc:
-        logger.error(f"MongoDB startup check failed: {exc}")
-
-    # Qdrant
-    try:
-        from database.qdrant import ping_qdrant
-
-        if ping_qdrant():
-            logger.info("✓ Qdrant — connected")
-        else:
-            logger.warning("✗ Qdrant — not reachable (check connection settings)")
-    except Exception as exc:
-        logger.error(f"Qdrant startup check failed: {exc}")
-
-    # Neo4j
-    try:
-        from database.neo4j import ping_neo4j
-
-        if ping_neo4j():
-            logger.info("✓ Neo4j — connected")
-        else:
-            logger.warning("✗ Neo4j — not reachable (check connection settings)")
-    except Exception as exc:
-        logger.error(f"Neo4j startup check failed: {exc}")
-
+    # The three cloud pings are independent: run them concurrently, off the
+    # event loop, instead of one after another.
+    await asyncio.gather(
+        asyncio.to_thread(_check, "MongoDB", ping_mongodb),
+        asyncio.to_thread(_check, "Qdrant", ping_qdrant),
+        asyncio.to_thread(_check, "Neo4j", ping_neo4j),
+    )
+    # Load the embedding model in the background so the first search/RAG
+    # request doesn't pay the multi-second model load (and hit UI timeouts).
+    warmup_task = asyncio.create_task(asyncio.to_thread(warm_up))
     logger.info("=== ResearchGraph ready ===")
     yield
 
     # ── Shutdown ──────────────────────────────────────────────────────────────
     logger.info("=== ResearchGraph shutting down ===")
-    try:
-        from database.mongodb import close_mongodb
-
-        close_mongodb()
-    except Exception as exc:
-        logger.warning(f"Error closing MongoDB: {exc}")
-
-    try:
-        from database.qdrant import close_qdrant
-
-        close_qdrant()
-    except Exception as exc:
-        logger.warning(f"Error closing Qdrant: {exc}")
-
-    try:
-        from database.neo4j import close_neo4j
-
-        close_neo4j()
-    except Exception as exc:
-        logger.warning(f"Error closing Neo4j: {exc}")
-
+    warmup_task.cancel()
+    for module, fn in (
+        ("database.mongodb", "close_mongodb"),
+        ("database.qdrant", "close_qdrant"),
+        ("database.neo4j", "close_neo4j"),
+        ("services.provider_http", "close_http_client"),
+    ):
+        try:
+            getattr(__import__(module, fromlist=[fn]), fn)()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Error during shutdown ({module}.{fn}): {exc}")
     logger.info("=== ResearchGraph stopped ===")
 
 
@@ -123,25 +106,62 @@ from routers.recommendations import router as recommendations_router
 from routers.rag import router as rag_router
 from routers.discovery import router as discovery_router
 
-app.include_router(papers_router)
-app.include_router(users_router)
-app.include_router(authors_router)
-app.include_router(topics_router)
-app.include_router(bookmarks_router)
-app.include_router(search_router)
-app.include_router(graph_router)
-app.include_router(recommendations_router)
-app.include_router(rag_router)
-app.include_router(discovery_router)
+API_PREFIX = "/api"
+
+api = APIRouter(prefix=API_PREFIX)
+for _router in (
+    papers_router,
+    users_router,
+    authors_router,
+    topics_router,
+    bookmarks_router,
+    search_router,
+    graph_router,
+    recommendations_router,
+    rag_router,
+    discovery_router,
+):
+    api.include_router(_router)
+
+
+# ── Database outage -> 503 (instead of a generic 500) ──────────────────────────
+def _unavailable_types() -> tuple:
+    types: list = []
+    try:
+        from pymongo.errors import ConnectionFailure
+
+        types.append(ConnectionFailure)
+    except ImportError:
+        pass
+    try:
+        from neo4j.exceptions import AuthError, ServiceUnavailable
+
+        types.extend([ServiceUnavailable, AuthError])
+    except ImportError:
+        pass
+    return tuple(types)
+
+
+for _exc_type in _unavailable_types():
+    @app.exception_handler(_exc_type)
+    async def _db_unavailable_handler(request: Request, exc: Exception):
+        logger.error(f"Database unavailable during {request.url.path}: {exc}")
+        detail = "A database is temporarily unavailable. Please retry shortly."
+        if type(exc).__module__.startswith("neo4j") or "Neo4j" in type(exc).__name__:
+            from database.neo4j import describe_neo4j_error
+
+            detail = describe_neo4j_error(exc)
+        return JSONResponse(status_code=503, content={"detail": detail})
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
-@app.get("/health", tags=["Health"])
+@api.get("/health", tags=["Health"])
+@app.get("/health", tags=["Health"], include_in_schema=False)
 def health_check():
     """Return the status of all three databases."""
     from database.mongodb import ping_mongodb
     from database.qdrant import ping_qdrant
-    from database.neo4j import ping_neo4j
+    from database.neo4j import describe_neo4j_error, ping_neo4j
 
     mongo_ok = False
     qdrant_ok = False
@@ -161,7 +181,14 @@ def health_check():
         pass
 
     overall = "healthy" if (mongo_ok and qdrant_ok and neo4j_ok) else "degraded"
+    issues = {}
+    if not neo4j_ok:
+        from database.neo4j import neo4j_last_error
+
+        last = neo4j_last_error()
+        issues["neo4j"] = describe_neo4j_error(Exception(last)) if last else "Neo4j is not reachable."
     return {
+        "issues": issues,
         "status": overall,
         "databases": {
             "mongodb": "up" if mongo_ok else "down",
@@ -171,6 +198,9 @@ def health_check():
         "version": "1.0.0",
         "environment": settings.environment,
     }
+
+
+app.include_router(api)
 
 
 # ── Visualizer UI & Static Assets ───────────────────────────────────────────
@@ -194,8 +224,7 @@ def visualizer():
     return {"message": "Visualizer index.html not found."}
 
 
-@app.get("/", tags=["Root"])
-def root():
+def _root_response():
     dist_index = os.path.join(frontend_dist_dir, "index.html")
     if os.path.exists(dist_index):
         return FileResponse(dist_index)
@@ -204,11 +233,30 @@ def root():
         return FileResponse(index_file)
     return {
         "message": "Welcome to ResearchGraph API",
+        "api": API_PREFIX,
         "docs": "/docs",
         "visualizer": "/visualizer",
-        "health": "/health",
+        "health": f"{API_PREFIX}/health",
         "version": "1.0.0",
     }
+
+
+@app.get("/", tags=["Root"])
+def root():
+    return _root_response()
+
+
+# SPA fallback: client-side routes like /papers/<id> or /recommendations must
+# serve the React app on refresh. Registered last, so real routes win.
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str):
+    first = full_path.split("/", 1)[0]
+    if first in {"api", "docs", "redoc", "openapi.json", "static", "assets"}:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    dist_index = os.path.join(frontend_dist_dir, "index.html")
+    if os.path.exists(dist_index):
+        return FileResponse(dist_index)
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
 
 # ── CLI entry-point ───────────────────────────────────────────────────────────

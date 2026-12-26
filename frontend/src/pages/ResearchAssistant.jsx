@@ -73,11 +73,17 @@ function FormattedMessage({ content }) {
         </h2>,
       )
     } else if (/^[-*]\s+/.test(line.trim())) {
-      blocks.push(
-        <li key={`li-${i}`} className="ml-4 list-disc">
-          {line.trim().slice(2)}
-        </li>,
-      )
+      const items = []
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(
+          <li key={`li-${i}`} className="ml-4 list-disc">
+            {lines[i].trim().replace(/^[-*]\s+/, '')}
+          </li>,
+        )
+        i += 1
+      }
+      blocks.push(<ul key={`ul-${i}`}>{items}</ul>)
+      continue
     } else if (line.trim()) {
       blocks.push(
         <p key={`p-${i}`} className="whitespace-pre-wrap">
@@ -168,7 +174,11 @@ export default function ResearchAssistant() {
       {error && <ErrorState error={error} />}
 
       <div className="min-h-[420px] rounded-xl border border-slate-200 bg-white p-5">
-        {messages.length === 0 ? (
+        {messages.length === 0 && loading ? (
+          <div className="flex h-[380px] items-center justify-center text-sm text-slate-500">
+            Generating response...
+          </div>
+        ) : messages.length === 0 ? (
           <div className="flex h-[380px] items-center justify-center text-center">
             <div>
               <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
