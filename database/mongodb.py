@@ -98,6 +98,8 @@ def _ensure_indexes(db: Database) -> bool:
         db.authors.create_index([("orcid", 1)], sparse=True)
         db.authors.create_index([("openalex_id", 1)], unique=True, sparse=True)
 
+        db.authors.create_index([("scholar_id", 1)], sparse=True)
+
         # Topics
         db.topics.create_index([("name", 1)], unique=True)
 

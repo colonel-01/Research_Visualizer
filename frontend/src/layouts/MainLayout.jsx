@@ -6,6 +6,7 @@ import {
   Bot,
   Compass,
   GitBranch,
+  GraduationCap,
   History,
   Menu,
   PlusCircle,
@@ -40,6 +41,7 @@ const sections = [
     title: 'Catalogue',
     links: [
       { to: '/authors', label: 'Authors', icon: Users },
+      { to: '/scholar', label: 'Scholar Profiles', icon: GraduationCap },
       { to: '/topics', label: 'Topics', icon: Tags },
       { to: '/ingest', label: 'Ingest & Sync', icon: PlusCircle },
     ],

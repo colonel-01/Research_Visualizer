@@ -204,6 +204,14 @@ def update_paper_count(author_id: str, delta: int = 1) -> None:
         logger.warning(f"Could not update paper_count for author {author_id}: {exc}")
 
 
+def get_author_citation_counts(author_id: str) -> List[int]:
+    """Citation counts of the author's papers stored in this project."""
+    return [
+        doc.get("citation_count") or 0
+        for doc in get_db().papers.find({"authors": author_id}, {"citation_count": 1})
+    ]
+
+
 def get_collaborators(author_id: str, limit: int = 20) -> List[Author]:
     """
     Return authors who have co-authored papers with the given author.

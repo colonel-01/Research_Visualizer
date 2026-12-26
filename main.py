@@ -105,6 +105,7 @@ from routers.graph import router as graph_router
 from routers.recommendations import router as recommendations_router
 from routers.rag import router as rag_router
 from routers.discovery import router as discovery_router
+from routers.scholar import router as scholar_router
 
 API_PREFIX = "/api"
 
@@ -120,6 +121,7 @@ for _router in (
     recommendations_router,
     rag_router,
     discovery_router,
+    scholar_router,
 ):
     api.include_router(_router)
 

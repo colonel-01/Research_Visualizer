@@ -7,6 +7,7 @@ import { addBookmark, checkBookmark, removeBookmark } from '../api/bookmarks'
 import { recordReadingHistory } from '../api/users'
 import useUser from '../hooks/useUser'
 import PaperCard from '../components/papers/PaperCard'
+import PaperCitationCheck from '../components/citations/PaperCitationCheck'
 import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
 
 export default function PaperDetails() {
@@ -251,6 +252,8 @@ export default function PaperDetails() {
           )}
         </dl>
       </article>
+
+      <PaperCitationCheck key={paperId} paperId={paperId} />
 
       {similar.length > 0 && (
         <section>
