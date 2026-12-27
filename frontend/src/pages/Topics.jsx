@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getTopic, listTopics } from '../api/topics'
 import { listPapers } from '../api/papers'
@@ -10,6 +10,8 @@ export default function Topics() {
   const [papers, setPapers] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [detailError, setDetailError] = useState('')
+  const selectionRef = useRef(null)
 
   useEffect(() => {
     let active = true
@@ -29,17 +31,21 @@ export default function Topics() {
   }, [])
 
   const selectTopic = async (topic) => {
+    selectionRef.current = topic.id
     setSelected(topic)
     setPapers([])
+    setDetailError('')
     try {
       const [detail, paperData] = await Promise.all([
         getTopic(topic.id),
         listPapers({ topic: topic.name, limit: 20 }),
       ])
+      if (selectionRef.current !== topic.id) return // a newer click won
       setSelected(detail)
       setPapers(paperData)
     } catch (err) {
-      setError(err)
+      // Show inline: a failed detail fetch shouldn't replace the whole page
+      if (selectionRef.current === topic.id) setDetailError(err)
     }
   }
 
@@ -78,7 +84,12 @@ export default function Topics() {
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           {selected ? (
             <>
-              <h2 className="text-lg font-semibold">{selected.name}</h2>
+              <h2 className="font-display text-xl font-semibold">{selected.name}</h2>
+              {detailError && (
+                <div className="mt-3">
+                  <ErrorState error={detailError} onRetry={() => selectTopic(selected)} />
+                </div>
+              )}
               {selected.description && (
                 <p className="mt-2 text-sm text-slate-600">{selected.description}</p>
               )}

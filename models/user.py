@@ -21,6 +21,20 @@ except ImportError:
 
 from models.common import BaseDocument, PyObjectId, utcnow
 
+try:
+    from pydantic import field_validator
+except ImportError:  # pragma: no cover
+    def field_validator(*_a, **_k):  # type: ignore
+        return lambda f: f
+
+BCRYPT_MAX_BYTES = 72
+
+
+def _check_password_bytes(value):
+    if value is not None and len(value.encode("utf-8")) > BCRYPT_MAX_BYTES:
+        raise ValueError(f"Password must be at most {BCRYPT_MAX_BYTES} bytes")
+    return value
+
 
 class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
@@ -31,6 +45,8 @@ class UserCreate(BaseModel):
     )
 
     model_config = {"arbitrary_types_allowed": True}
+
+    _pw_len = field_validator("password")(classmethod(lambda cls, v: _check_password_bytes(v)))
 
 
 class User(BaseDocument):
@@ -49,6 +65,8 @@ class UserUpdate(BaseModel):
     is_active: Optional[bool] = None
 
     model_config = {"arbitrary_types_allowed": True}
+
+    _pw_len = field_validator("password")(classmethod(lambda cls, v: _check_password_bytes(v)))
 
 
 class UserResponse(BaseModel):

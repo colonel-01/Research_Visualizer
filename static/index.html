@@ -369,7 +369,7 @@
     // Health Polling
     async function checkHealth() {
       try {
-        const res = await fetch('/health');
+        const res = await fetch('/api/health');
         const data = await res.json();
         updateBadge('badge-mongo', data.databases?.mongodb === 'up');
         updateBadge('badge-qdrant', data.databases?.qdrant === 'up');
@@ -496,10 +496,10 @@
 
       try {
         let endpoint = '';
-        if (type === 'citations') endpoint = `/graph/citations/${id}?depth=${depth}`;
-        else if (type === 'traversal') endpoint = `/graph/traversal/${id}?max_hops=${depth}`;
-        else if (type === 'collaborations') endpoint = `/graph/collaborations/${id}`;
-        else if (type === 'clusters') endpoint = `/graph/clusters?topic=${encodeURIComponent(id)}`;
+        if (type === 'citations') endpoint = `/api/graph/citations/${id}?depth=${depth}`;
+        else if (type === 'traversal') endpoint = `/api/graph/traversal/${id}?max_hops=${depth}`;
+        else if (type === 'collaborations') endpoint = `/api/graph/collaborations/${id}`;
+        else if (type === 'clusters') endpoint = `/api/graph/clusters?topic=${encodeURIComponent(id)}`;
 
         const res = await fetch(endpoint);
         const data = await res.json();
@@ -531,7 +531,7 @@
 
     function initDefaultGraph() {
       // Seed a starter visualization
-      fetch('/papers/?limit=5')
+      fetch('/api/papers/?limit=5')
         .then(r => r.json())
         .then(papers => {
           if (papers && papers.length > 0) {
@@ -551,7 +551,7 @@
       container.innerHTML = '<p class="text-xs text-slate-400">Searching...</p>';
 
       try {
-        const res = await fetch(`/search/${mode}?q=${encodeURIComponent(q)}&limit=10`);
+        const res = await fetch(`/api/search/${mode}?q=${encodeURIComponent(q)}&limit=10`);
         const papers = await res.json();
         if (!res.ok) {
           throw new Error(papers.detail || `HTTP ${res.status}`);
@@ -609,7 +609,7 @@
       };
 
       try {
-        const res = await fetch('/papers/', {
+        const res = await fetch('/api/papers/', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
@@ -637,7 +637,7 @@
       srcEl.innerHTML = '';
 
       try {
-        const res = await fetch('/rag/ask', {
+        const res = await fetch('/api/rag/ask', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ question: q })
@@ -673,8 +673,8 @@
 
       try {
         const endpoint = userId
-          ? `/recommendations/${encodeURIComponent(userId)}?limit=10`
-          : '/recommendations/trending?limit=10';
+          ? `/api/recommendations/${encodeURIComponent(userId)}?limit=10`
+          : '/api/recommendations/trending?limit=10';
         const res = await fetch(endpoint);
         const papers = await res.json();
         if (!res.ok) {
@@ -705,7 +705,7 @@
     // Sync Stats
     async function loadSyncStats() {
       try {
-        const res = await fetch('/papers/sync/stats');
+        const res = await fetch('/api/papers/sync/stats');
         const data = await res.json();
         document.getElementById('stat-total').textContent = data.total_papers ?? 0;
         document.getElementById('stat-qdrant').textContent = data.qdrant_synced ?? 0;
@@ -722,7 +722,7 @@
       box.classList.remove('hidden');
       box.textContent = 'Running background synchronization...';
       try {
-        const res = await fetch('/papers/sync/batch', { method: 'POST' });
+        const res = await fetch('/api/papers/sync/batch', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.detail || `HTTP ${res.status}`);

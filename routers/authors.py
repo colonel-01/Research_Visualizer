@@ -15,11 +15,13 @@ from database.repositories.author_repository import (
     find_by_name,
     find_by_orcid,
     get_author_by_id,
+    get_author_citation_counts,
     get_collaborators,
     list_authors,
     update_author,
 )
 from models.author import AuthorCreate, AuthorResponse, AuthorUpdate
+from services.citation_metrics import compute_metrics
 
 router = APIRouter(prefix="/authors", tags=["Authors"])
 
@@ -45,7 +47,7 @@ def list_authors_endpoint(
 ):
     """List authors or search by name."""
     if name:
-        authors = find_by_name(name, limit=limit)
+        authors = find_by_name(name, limit=limit, skip=skip)
     else:
         authors = list_authors(skip=skip, limit=limit)
     return [AuthorResponse.from_author(a) for a in authors]
@@ -58,6 +60,26 @@ def get_author_endpoint(author_id: str):
     if not author:
         raise HTTPException(status_code=404, detail="Author not found")
     return AuthorResponse.from_author(author)
+
+
+@router.get("/{author_id}/metrics")
+def get_author_metrics_endpoint(author_id: str):
+    """Citations, h-index and i10-index: from Google Scholar when the author's
+    profile was imported, otherwise calculated from the papers in this project."""
+    author = get_author_by_id(author_id)
+    if not author:
+        raise HTTPException(status_code=404, detail="Author not found")
+    project = compute_metrics(get_author_citation_counts(author_id))
+    if author.scholar_id:
+        return {
+            "source": "google_scholar",
+            "scholar_id": author.scholar_id,
+            "citations": author.citation_count,
+            "h_index": author.h_index,
+            "i10_index": author.i10_index,
+            "papers": project["papers"],
+        }
+    return {"source": "project", "scholar_id": None, **project}
 
 
 @router.put("/{author_id}", response_model=AuthorResponse)

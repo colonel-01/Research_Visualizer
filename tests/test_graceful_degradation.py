@@ -70,7 +70,8 @@ class TestGracefulDegradation(unittest.TestCase):
         self.assertEqual(result["edges"], [])
 
     @patch("database.qdrant.get_qdrant_client")
-    def test_semantic_search_degrades_gracefully_on_qdrant_down(self, mock_client):
+    @patch("services.search_service.generate_embedding", return_value=[0.0] * 384)
+    def test_semantic_search_degrades_gracefully_on_qdrant_down(self, _embed, mock_client):
         mock_client.side_effect = Exception("Qdrant service unreachable: http://localhost:6333")
         result = semantic_search("transformer models for natural language")
         self.assertEqual(result, [])

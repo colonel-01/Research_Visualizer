@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any, Dict, List
 from urllib.parse import urlparse
 
 from config import settings
-from services.provider_http import ProviderAPIError, get_provider_response
+from services.provider_http import ProviderAPIError, TTLCache, get_provider_response
 
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
+# Only download the fields normalize_work() reads (much smaller responses)
+OPENALEX_SELECT = ",".join([
+    "id", "doi", "title", "publication_year", "authorships", "topics",
+    "primary_topic", "cited_by_count", "referenced_works", "primary_location",
+    "best_oa_location", "locations", "open_access", "abstract_inverted_index",
+])
+MAX_PER_PAGE = 200  # OpenAlex maximum
+_search_cache = TTLCache(maxsize=128, ttl=600)
+_work_cache = TTLCache(maxsize=1024, ttl=1800)
 _WORK_ID_PATTERN = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)$", re.IGNORECASE)
 _AUTHOR_ID_PATTERN = re.compile(r"^(?:https?://openalex\.org/)?(A\d+)$", re.IGNORECASE)
 
@@ -129,44 +139,65 @@ def normalize_work(work: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _base_params() -> Dict[str, Any]:
+    params: Dict[str, Any] = {"select": OPENALEX_SELECT}
+    if settings.openalex_api_key:
+        params["api_key"] = settings.openalex_api_key
+    if settings.contact_email:
+        params["mailto"] = settings.contact_email  # OpenAlex "polite pool"
+    return params
+
+
+def _json(response) -> Any:
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise ProviderAPIError("OpenAlex", "OpenAlex returned invalid JSON") from exc
+
+
 def search_works(topic: str, page: int = 1, per_page: int = 25) -> Dict[str, Any]:
     if not topic.strip():
         raise ValueError("topic cannot be empty")
-    params: Dict[str, Any] = {"search": topic.strip(), "page": page, "per-page": per_page}
-    if settings.openalex_api_key:
-        params["api_key"] = settings.openalex_api_key
-    response = get_provider_response("OpenAlex", OPENALEX_WORKS_URL, params=params)
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise ProviderAPIError("OpenAlex", "OpenAlex returned invalid JSON") from exc
+    per_page = max(1, min(int(per_page), MAX_PER_PAGE))
+    cache_key = (" ".join(topic.split()).casefold(), page, per_page)
+    cached = _search_cache.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
+    params = {**_base_params(), "search": topic.strip(), "page": page, "per-page": per_page}
+    payload = _json(get_provider_response("OpenAlex", OPENALEX_WORKS_URL, params=params))
     if not isinstance(payload, dict):
         raise ProviderAPIError("OpenAlex", "OpenAlex returned an unexpected response")
     results = payload.get("results")
     if not isinstance(results, list):
         raise ProviderAPIError("OpenAlex", "OpenAlex response did not contain a results list")
-    return {
+    normalized = [normalize_work(work) for work in results]
+    for work in normalized:
+        if work.get("openalex_id"):
+            _work_cache.set(work["openalex_id"], work)  # search -> ingest needs no refetch
+    result = {
         "count": payload.get("meta", {}).get("count", 0),
         "page": page,
         "per_page": per_page,
-        "results": [normalize_work(work) for work in results],
+        "results": normalized,
     }
+    _search_cache.set(cache_key, result)
+    return copy.deepcopy(result)
 
 
 def get_work(work_id: str) -> Dict[str, Any]:
     match = _WORK_ID_PATTERN.fullmatch(work_id.strip())
     if not match:
         raise ValueError("work_id must be an OpenAlex work ID such as W2741809807")
-    params = {"api_key": settings.openalex_api_key} if settings.openalex_api_key else None
-    response = get_provider_response(
-        "OpenAlex",
-        f"{OPENALEX_WORKS_URL}/{match.group(1).upper()}",
-        params=params,
+    key = match.group(1).upper()
+    cached = _work_cache.get(key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+    payload = _json(
+        get_provider_response("OpenAlex", f"{OPENALEX_WORKS_URL}/{key}", params=_base_params())
     )
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise ProviderAPIError("OpenAlex", "OpenAlex returned invalid JSON") from exc
     if not isinstance(payload, dict):
         raise ProviderAPIError("OpenAlex", "OpenAlex returned an unexpected work record")
-    return normalize_work(payload)
+    work = normalize_work(payload)
+    _work_cache.set(key, work)
+    return copy.deepcopy(work)

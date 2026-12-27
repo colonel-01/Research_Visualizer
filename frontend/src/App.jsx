@@ -12,6 +12,7 @@ import Bookmarks from './pages/Bookmarks'
 import ReadingHistory from './pages/ReadingHistory'
 import Authors from './pages/Authors'
 import Topics from './pages/Topics'
+import ScholarProfiles from './pages/ScholarProfiles'
 
 const GraphExplorer = lazy(() => import('./pages/GraphExplorer'))
 
@@ -45,6 +46,8 @@ export default function App() {
             <Route path="history" element={<ReadingHistory />} />
             <Route path="authors" element={<Authors />} />
             <Route path="topics" element={<Topics />} />
+            <Route path="scholar" element={<ScholarProfiles />} />
+            <Route path="scholar/:scholarId" element={<ScholarProfiles />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

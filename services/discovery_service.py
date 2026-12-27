@@ -9,7 +9,7 @@ from utils.logger import logger
 from pymongo.errors import DuplicateKeyError
 from database.repositories.author_repository import (
     create_author,
-    find_by_name,
+    find_by_exact_name,
     find_by_openalex_id,
     find_by_orcid,
     update_author,
@@ -22,7 +22,7 @@ from database.repositories.paper_repository import (
 )
 from models.author import AuthorCreate, AuthorUpdate
 from models.paper import Paper, PaperCreate, PaperUpdate
-from services.ingestion_service import ingest_paper
+from services.ingestion_service import ingest_paper, sync_paper_downstream
 from services.provider_http import ProviderAPIError
 
 
@@ -69,9 +69,16 @@ def _author_ids(authors: List[Dict[str, Any]]) -> List[str]:
         if author is None and orcid:
             author = find_by_orcid(orcid)
         if author is None:
-            matching = find_by_name(re.escape(name), limit=20)
+            # Exact, case-insensitive name match (find_by_exact_name escapes
+            # internally — escaping here too broke every multi-word name and
+            # created duplicate authors). Never merge with an author that
+            # already has a *different* OpenAlex ID.
             author = next(
-                (item for item in matching if item.name.casefold() == name.casefold()),
+                (
+                    item
+                    for item in find_by_exact_name(name, limit=20)
+                    if not (openalex_id and item.openalex_id and item.openalex_id != openalex_id)
+                ),
                 None,
             )
         if author is None:
@@ -188,7 +195,10 @@ def ingest_discovered_paper(
     incoming = _paper_create(metadata, full_text)
     existing = _existing_paper(incoming)
     if existing is not None:
-        _enrich_existing(existing, incoming)
+        enriched = _enrich_existing(existing, incoming)
+        if enriched is not existing:
+            # New metadata (authors, topics, full text...) must reach Qdrant/Neo4j
+            return sync_paper_downstream(enriched)
 
     # ingest_paper owns insertion/deduplication and the established Qdrant/Neo4j
     # synchronization flow. Existing records are re-synced after enrichment.
@@ -217,5 +227,5 @@ def fetch_open_access_text(metadata: Dict[str, Any], requested: bool) -> Optiona
     try:
         return extract_open_access_pdf_text(pdf_url, is_open_access=True)
     except Exception as exc:
-        logger.warning("Could not retrieve open-access PDF text: %s", exc)
+        logger.warning(f"Could not retrieve open-access PDF text: {exc}")
         return None

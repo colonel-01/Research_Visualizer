@@ -23,6 +23,11 @@ from database.qdrant import ping_qdrant, get_qdrant_client
 from database.neo4j import ping_neo4j, get_neo4j_driver
 
 
+import pytest  # noqa: E402
+
+pytestmark = pytest.mark.integration
+
+
 class TestDatabaseIntegration(unittest.TestCase):
     """
     Integration tests against actual hosted database endpoints.

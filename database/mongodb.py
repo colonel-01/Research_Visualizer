@@ -24,6 +24,8 @@ from config import settings
 _client: Optional[MongoClient] = None
 _database: Optional[Database] = None
 _indexes_ensured: bool = False
+_last_index_attempt: float = 0.0
+_INDEX_RETRY_SECONDS = 60.0
 
 
 def get_client() -> MongoClient:
@@ -56,12 +58,19 @@ def get_client() -> MongoClient:
 
 def get_db() -> Database:
     """Return the application database."""
-    global _database, _indexes_ensured
+    global _database, _indexes_ensured, _last_index_attempt
     if _database is None:
         client = get_client()
         _database = client[settings.mongodb_db_name]
     if not _indexes_ensured:
-        _indexes_ensured = _ensure_indexes(_database)
+        import time
+
+        now = time.monotonic()
+        # Don't add a multi-second index attempt to every request while
+        # Atlas is unreachable: retry at most once a minute.
+        if _last_index_attempt == 0.0 or now - _last_index_attempt >= _INDEX_RETRY_SECONDS:
+            _last_index_attempt = now
+            _indexes_ensured = _ensure_indexes(_database)
     return _database
 
 
@@ -75,6 +84,9 @@ def _ensure_indexes(db: Database) -> bool:
         db.papers.create_index([("title", "text"), ("abstract", "text")])
         db.papers.create_index([("year", -1)])
         db.papers.create_index([("topics", 1)])
+        db.papers.create_index([("citation_count", -1), ("year", -1)])
+        db.papers.create_index([("sync_attempts", 1)])
+        db.paper_summaries.create_index([("paper_id", 1)], unique=True)
 
         # Users
         db.users.create_index([("email", 1)], unique=True)
@@ -82,8 +94,11 @@ def _ensure_indexes(db: Database) -> bool:
 
         # Authors
         db.authors.create_index([("name", 1)])
+        db.authors.create_index([("name_key", 1)])
         db.authors.create_index([("orcid", 1)], sparse=True)
         db.authors.create_index([("openalex_id", 1)], unique=True, sparse=True)
+
+        db.authors.create_index([("scholar_id", 1)], sparse=True)
 
         # Topics
         db.topics.create_index([("name", 1)], unique=True)
@@ -98,7 +113,7 @@ def _ensure_indexes(db: Database) -> bool:
         db.user_interests.create_index([("user_id", 1), ("topic", 1)], unique=True)
         db.user_interests.create_index([("user_id", 1), ("score", -1)])
 
-        logger.info("MongoDB indexes ensured for all 9 collections.")
+        logger.info("MongoDB indexes ensured.")
         return True
     except Exception as exc:
         logger.warning(f"Could not ensure MongoDB indexes: {exc}")

@@ -21,6 +21,7 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from database.qdrant import collection_config  # noqa: E402
 from config import settings
 
 COLLECTION_NAME = "papers"
@@ -67,7 +68,7 @@ def init_qdrant(recreate: bool = False) -> None:
             client.delete_collection(COLLECTION_NAME)
             client.create_collection(
                 collection_name=COLLECTION_NAME,
-                vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+                **collection_config(COLLECTION_NAME),
             )
             logger.info(f"Collection '{COLLECTION_NAME}' recreated with size={VECTOR_SIZE}.")
         elif recreate:
@@ -75,14 +76,14 @@ def init_qdrant(recreate: bool = False) -> None:
             client.delete_collection(COLLECTION_NAME)
             client.create_collection(
                 collection_name=COLLECTION_NAME,
-                vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+                **collection_config(COLLECTION_NAME),
             )
         else:
             logger.info(f"Collection '{COLLECTION_NAME}' already exists with vector_size={current_size} — skipping creation.")
     else:
         client.create_collection(
             collection_name=COLLECTION_NAME,
-            vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+            **collection_config(COLLECTION_NAME),
         )
         logger.info(
             f"Collection '{COLLECTION_NAME}' created with vector_size={VECTOR_SIZE}, distance=COSINE."
@@ -97,6 +98,7 @@ def init_qdrant(recreate: bool = False) -> None:
         "venue": PayloadSchemaType.KEYWORD,
         "doi": PayloadSchemaType.KEYWORD,
         "arxiv_id": PayloadSchemaType.KEYWORD,
+        "topic_keys": PayloadSchemaType.KEYWORD,
     }
 
     for field, schema_type in payload_indexes.items():

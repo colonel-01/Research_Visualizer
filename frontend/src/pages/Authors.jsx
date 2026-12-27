@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { getAuthor, getAuthorCollaborators, listAuthors } from '../api/authors'
+import { Link, useSearchParams } from 'react-router-dom'
+import { getAuthor, getAuthorCollaborators, getAuthorMetrics, listAuthors } from '../api/authors'
 import { EmptyState, ErrorState, LoadingState } from '../components/common/States'
 
 export default function Authors() {
@@ -9,9 +9,12 @@ export default function Authors() {
   const [authors, setAuthors] = useState([])
   const [selected, setSelected] = useState(null)
   const [collaborators, setCollaborators] = useState([])
+  const [metrics, setMetrics] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [detailError, setDetailError] = useState('')
   const initialName = useRef(params.get('q') || '')
+  const selectionRef = useRef(null)
 
   const load = useCallback(
     async (event) => {
@@ -50,16 +53,23 @@ export default function Authors() {
   }, [])
 
   const selectAuthor = async (author) => {
+    selectionRef.current = author.id
     setSelected(author)
+    setMetrics(null)
+    setCollaborators([]) // don't show the previous author's collaborators
+    setDetailError('')
     try {
-      const [detail, coauthors] = await Promise.all([
+      const [detail, coauthors, authorMetrics] = await Promise.all([
         getAuthor(author.id),
         getAuthorCollaborators(author.id, 20),
+        getAuthorMetrics(author.id).catch(() => null),
       ])
+      if (selectionRef.current !== author.id) return // a newer click won
       setSelected(detail)
       setCollaborators(coauthors)
+      setMetrics(authorMetrics)
     } catch (err) {
-      setError(err)
+      if (selectionRef.current === author.id) setDetailError(err)
     }
   }
 
@@ -120,22 +130,50 @@ export default function Authors() {
           <aside className="rounded-xl border border-slate-200 bg-white p-5">
             {selected ? (
               <>
-                <h2 className="text-lg font-semibold">{selected.name}</h2>
+                <h2 className="font-display text-xl font-semibold">{selected.name}</h2>
+                {detailError && (
+                  <div className="mt-3">
+                    <ErrorState error={detailError} onRetry={() => selectAuthor(selected)} />
+                  </div>
+                )}
                 {selected.affiliations?.length > 0 && (
                   <p className="mt-2 text-sm text-slate-600">
                     {selected.affiliations.join(', ')}
                   </p>
                 )}
-                <div className="mt-4 grid grid-cols-2 gap-3">
-                  <div className="rounded-lg bg-slate-50 p-3">
-                    <p className="text-xs text-slate-400">h-index</p>
-                    <p className="mt-1 font-semibold">{selected.h_index ?? 'Unavailable'}</p>
-                  </div>
+                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {[
+                    ['Citations', metrics?.citations],
+                    ['h-index', metrics?.h_index ?? selected.h_index],
+                    ['i10-index', metrics?.i10_index],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg bg-slate-50 p-3">
+                      <p className="text-xs text-slate-400">{label}</p>
+                      <p className="mt-1 font-semibold">{value ?? 'Unavailable'}</p>
+                    </div>
+                  ))}
                   <div className="rounded-lg bg-slate-50 p-3">
                     <p className="text-xs text-slate-400">Paper count</p>
                     <p className="mt-1 font-semibold">{selected.paper_count ?? 'Unavailable'}</p>
                   </div>
                 </div>
+                {metrics && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    {metrics.source === 'google_scholar' ? (
+                      <>
+                        Metrics from{' '}
+                        <Link
+                          to={`/scholar/${metrics.scholar_id}`}
+                          className="font-medium text-indigo-700 hover:underline"
+                        >
+                          Google Scholar profile
+                        </Link>
+                      </>
+                    ) : (
+                      `Calculated only from the ${metrics.papers} ${metrics.papers === 1 ? 'paper' : 'papers'} by this author in your collection.`
+                    )}
+                  </p>
+                )}
                 {collaborators.length > 0 && (
                   <div className="mt-5">
                     <h3 className="text-sm font-semibold">Collaborators</h3>

@@ -1,7 +1,7 @@
 import client from './client'
 
 export const getCitationNetwork = (paperId, depth = 2) =>
-  client.get(`/graph/citations/${paperId}`, { params: { depth } }).then((r) => r.data)
+  client.get(`/graph/citations/${encodeURIComponent(paperId)}`, { params: { depth } }).then((r) => r.data)
 
 export const getTraversal = (paperId, maxHops = 2, limit = 50, nodeTypes) =>
   client.get(`/graph/traversal/${encodeURIComponent(paperId)}`, {
@@ -40,4 +40,4 @@ export const getInfluentialAuthors = (topic, limit = 10) =>
   client.get('/graph/influential-authors', { params: { topic: topic || undefined, limit } }).then((r) => r.data)
 
 export const getRelatedPaperIds = (paperId, limit = 10) =>
-  client.get(`/graph/related/${paperId}`, { params: { limit } }).then((r) => r.data)
+  client.get(`/graph/related/${encodeURIComponent(paperId)}`, { params: { limit } }).then((r) => r.data)

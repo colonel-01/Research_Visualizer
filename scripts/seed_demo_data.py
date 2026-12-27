@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from utils.logger import logger
-from database.repositories.author_repository import create_author, find_by_name
+from database.repositories.author_repository import create_author, find_by_exact_name
 from database.repositories.topic_repository import get_or_create_topic
 from models.author import AuthorCreate
 from models.paper import PaperCreate
@@ -278,7 +278,7 @@ SAMPLE_PAPERS = [
 
 
 def _get_or_create_author_id(author_data: dict) -> str:
-    existing = find_by_name(author_data["name"], limit=1)
+    existing = find_by_exact_name(author_data["name"], limit=5)
     for item in existing:
         if item.name.casefold() == author_data["name"].casefold():
             return str(item.id)

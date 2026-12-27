@@ -22,6 +22,10 @@ from database.mongodb import get_db
 from models.paper import Paper, PaperCreate, PaperUpdate, SyncStatus
 
 
+# Atlas M0 has 512 MB in total: keep stored full text bounded.
+MAX_STORED_FULL_TEXT = 100_000
+
+
 def _doc_to_paper(doc: dict) -> Paper:
     """Convert a MongoDB document dict to a Paper model."""
     doc["_id"] = str(doc["_id"])
@@ -35,6 +39,8 @@ def create_paper(paper: PaperCreate) -> Paper:
     db = get_db()
     now = datetime.now(tz=timezone.utc)
     doc = paper.model_dump(exclude_none=False)
+    if doc.get("full_text") and len(doc["full_text"]) > MAX_STORED_FULL_TEXT:
+        doc["full_text"] = doc["full_text"][:MAX_STORED_FULL_TEXT]
     for optional_unique_id in ("doi", "arxiv_id", "openalex_id"):
         if doc.get(optional_unique_id) is None:
             doc.pop(optional_unique_id)
@@ -176,6 +182,35 @@ def update_sync_status(paper_id: str, db_name: str, synced: bool) -> None:
         logger.warning(f"Could not update sync_status for paper {paper_id}: {exc}")
 
 
+def set_sync_status(
+    paper_id: str,
+    qdrant: Optional[bool] = None,
+    neo4j: Optional[bool] = None,
+    failed: bool = False,
+    error: Optional[str] = None,
+) -> None:
+    """Update several sync flags in ONE write (instead of one per database).
+
+    `failed=True` bumps `sync_attempts` so the background worker can
+    deprioritise papers that keep failing.
+    """
+    if not ObjectId.is_valid(paper_id):
+        return
+    now = datetime.now(tz=timezone.utc)
+    fields: Dict[str, Any] = {"updated_at": now, "sync_status.last_sync_error": error}
+    for name, value in (("qdrant", qdrant), ("neo4j", neo4j)):
+        if value is not None:
+            fields[f"sync_status.{name}_synced"] = value
+            fields[f"sync_status.{name}_synced_at"] = now if value else None
+    update: Dict[str, Any] = {"$set": fields}
+    if failed:
+        update["$inc"] = {"sync_attempts": 1}
+    try:
+        get_db().papers.update_one({"_id": ObjectId(paper_id)}, update)
+    except PyMongoError as exc:
+        logger.warning(f"Could not update sync_status for paper {paper_id}: {exc}")
+
+
 def search_papers_by_text(query: str, limit: int = 20) -> List[Paper]:
     """Full-text search using the MongoDB text index on title + abstract."""
     db = get_db()
@@ -194,14 +229,19 @@ def search_papers_by_text(query: str, limit: int = 20) -> List[Paper]:
         return []
 
 
-def get_papers_by_ids(paper_ids: List[str]) -> List[Paper]:
-    """Fetch multiple papers by their IDs."""
+def get_papers_by_ids(paper_ids: List[str], include_full_text: bool = True) -> List[Paper]:
+    """Fetch multiple papers by their IDs.
+
+    Pass include_full_text=False when the (potentially very large) full text
+    is not needed — it saves a lot of transfer from Atlas.
+    """
     db = get_db()
     valid_ids = [ObjectId(pid) for pid in paper_ids if ObjectId.is_valid(pid)]
     if not valid_ids:
         return []
     try:
-        cursor = db.papers.find({"_id": {"$in": valid_ids}})
+        projection = None if include_full_text else {"full_text": 0}
+        cursor = db.papers.find({"_id": {"$in": valid_ids}}, projection)
         return [_doc_to_paper(doc) for doc in cursor]
     except PyMongoError as exc:
         logger.error(f"MongoDB error fetching multiple papers: {exc}")

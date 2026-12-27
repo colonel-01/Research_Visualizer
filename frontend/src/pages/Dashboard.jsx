@@ -74,63 +74,103 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-sm font-medium text-indigo-600">Research workspace</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-950">
-            Discover, connect, and understand
-          </h1>
-        </div>
-
-        {health?.databases && (
-          <div className="flex flex-wrap gap-2 text-xs font-medium">
-            {['mongodb', 'qdrant', 'neo4j'].map((db) => {
-              const up = health.databases[db] === 'up'
-              return (
-                <span
-                  key={db}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${
-                    up
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-rose-200 bg-rose-50 text-rose-700'
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${up ? 'bg-emerald-500' : 'bg-rose-500'}`}
-                  />
-                  {db}
-                </span>
-              )
-            })}
+      <section className="relative overflow-hidden rounded-2xl bg-ink-950 px-6 py-8 text-ink-100 sm:px-10 sm:py-10">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 400 200"
+          className="pointer-events-none absolute -right-10 top-0 h-full w-[60%] opacity-60"
+        >
+          <g stroke="#42a295" strokeOpacity="0.35" strokeWidth="1">
+            <path d="M40 150 120 60 210 110 300 40 370 120 260 170 120 60" fill="none" />
+            <path d="M210 110 260 170M300 40 370 120M40 150 260 170" fill="none" />
+          </g>
+          {[
+            [40, 150, 5, '#e4eeec'],
+            [120, 60, 7, '#42a295'],
+            [210, 110, 9, '#f2c14e'],
+            [300, 40, 6, '#e4eeec'],
+            [370, 120, 5, '#42a295'],
+            [260, 170, 6, '#72c0b4'],
+          ].map(([cx, cy, r, fill]) => (
+            <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r={r} fill={fill} />
+          ))}
+        </svg>
+        <div className="relative flex flex-wrap items-end justify-between gap-6">
+          <div className="max-w-xl">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-marker">
+              Research workspace
+            </p>
+            <h1 className="mt-3 !text-white">Discover, connect, and understand</h1>
+            <p className="mt-3 text-sm leading-6 text-ink-300">
+              Search the literature semantically, follow citations through the knowledge graph,
+              and ask grounded questions about the papers in your collection.
+            </p>
           </div>
-        )}
-      </div>
+
+          {health?.databases && (
+            <div className="flex flex-wrap gap-2 text-xs font-medium">
+              {['mongodb', 'qdrant', 'neo4j'].map((db) => {
+                const up = health.databases[db] === 'up'
+                return (
+                  <span
+                    key={db}
+                    title={health.issues?.[db] || ''}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 ${
+                      up
+                        ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200'
+                        : 'border-rose-400/40 bg-rose-400/10 text-rose-200'
+                    }`}
+                  >
+                    <span className="relative flex h-2 w-2">
+                      {up && (
+                        <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400 opacity-60" />
+                      )}
+                      <span
+                        className={`relative h-2 w-2 rounded-full ${up ? 'bg-emerald-400' : 'bg-rose-400'}`}
+                      />
+                    </span>
+                    {db}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+      {health?.issues && Object.values(health.issues).length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          {Object.values(health.issues).map((msg) => (
+            <p key={msg}>{msg}</p>
+          ))}
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-3">
         {[
           { to: '/search', icon: Search, title: 'Discover papers', text: 'Text, semantic, or hybrid search' },
           { to: '/graph', icon: GitBranch, title: 'Explore graph', text: 'Navigate papers and collaborations' },
           { to: '/assistant', icon: Bot, title: 'Ask the assistant', text: 'Grounded answers from retrieved papers' },
-        ].map(({ to, icon: Icon, title, text }) => (
+        ].map(({ to, icon: Icon, title, text }, index) => (
           <Link
             key={to}
             to={to}
-            className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm hover:border-indigo-200"
+            className="group flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-5 transition hover:-translate-y-0.5 hover:border-indigo-200"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 transition group-hover:bg-indigo-600 group-hover:text-white">
               <Icon size={20} />
             </span>
-            <div>
-              <p className="font-semibold text-slate-900">{title}</p>
+            <div className="flex-1">
+              <p className="font-display text-base font-semibold text-slate-900">{title}</p>
               <p className="mt-0.5 text-xs text-slate-500">{text}</p>
             </div>
+            <span className="font-mono text-xs text-slate-300">0{index + 1}</span>
           </Link>
         ))}
       </div>
 
       {topics.length > 0 && (
         <section>
-          <h2 className="mb-3 text-lg font-semibold">Research topics</h2>
+          <h2 className="mb-3 font-display text-xl font-semibold">Research topics</h2>
           <div className="flex flex-wrap gap-2">
             {topics.map((topic) => (
               <Link
@@ -148,7 +188,7 @@ export default function Dashboard() {
 
       <section>
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">Recently available papers</h2>
+          <h2 className="font-display text-xl font-semibold">Recently available papers</h2>
           <Link to="/search" className="text-sm font-semibold text-indigo-700">
             View all
           </Link>
@@ -169,7 +209,7 @@ export default function Dashboard() {
 
       {trending.length > 0 && (
         <section>
-          <h2 className="mb-3 text-lg font-semibold">Trending</h2>
+          <h2 className="mb-3 font-display text-xl font-semibold">Trending</h2>
           <div className="grid gap-4 lg:grid-cols-2">
             {trending.map((paper) => (
               <PaperCard key={paper.id || paper.paper_id} paper={paper} />
